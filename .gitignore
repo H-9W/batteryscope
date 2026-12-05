@@ -1,0 +1,28 @@
+# 构建中间产物
+.build/
+*.zip
+*.flat
+*.class
+*.dex
+*.idsig
+gen/
+
+# 本地构建输出（APK 通过 GitHub Releases 分发）
+dist/
+
+# 签名材料，切勿入库
+tools/*.keystore
+tools/*.jks
+*.keystore
+*.jks
+
+# 第三方原始包（构建只使用 libs 下的 classes.jar）
+libs/*.aar
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+*.iml
+local.properties
+Thumbs.db
+.DS_Store

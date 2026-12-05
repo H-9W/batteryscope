@@ -1,0 +1,52 @@
+name: 问题反馈
+description: 报告一个 Bug 或异常现象
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。请尽量填写完整，尤其是机型与激活方式，这决定了能读到哪些 sysfs 节点。
+  - type: input
+    id: device
+    attributes:
+      label: 机型与系统版本
+      description: 例如 OPPO PELM00 / ColorOS 16 (Android 16)
+    validations:
+      required: true
+  - type: dropdown
+    id: channel
+    attributes:
+      label: 激活方式
+      options:
+        - Root（Magisk / KernelSU）
+        - Shizuku
+        - 未激活
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 应用版本
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: 1. 打开概览页 2. 切换到深色主题 3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望表现与实际表现
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 诊断信息（可选但很有用）
+      description: 请粘贴 `adb shell dumpsys battery` 与 `adb logcat -s BatteryScope` 的相关输出，注意先删除 UID、序列号等隐私信息。
+      render: shell

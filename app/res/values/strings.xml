@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">电量检测系统</string>
+    <string name="channel_monitor">电池监控</string>
+    <string name="channel_monitor_desc">实时采集电量、功率、电压与温度</string>
+    <string name="notify_title">电量检测系统正在监控</string>
+</resources>
