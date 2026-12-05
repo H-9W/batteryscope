@@ -1,0 +1,33 @@
+name: 功能建议
+description: 提出新功能或改进想法
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你遇到的问题
+      description: 描述使用场景，而不是直接给方案，更容易对齐需求。
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: 你希望它怎么工作
+    validations:
+      required: true
+  - type: dropdown
+    id: scope
+    attributes:
+      label: 大致属于哪一块
+      options:
+        - 概览 / 今日损耗
+        - 耗电排行
+        - 电池详情
+        - 悬浮胶囊 / 通知
+        - 界面与交互
+        - 激活通道（Root / Shizuku）
+        - 导出与数据
+        - 其他
+    validations:
+      required: true

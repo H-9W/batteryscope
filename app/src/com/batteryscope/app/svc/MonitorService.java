@@ -1,0 +1,206 @@
+package com.batteryscope.app.svc;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+
+import com.batteryscope.app.App;
+import com.batteryscope.app.Fmt;
+import com.batteryscope.app.Prefs;
+import com.batteryscope.app.R;
+import com.batteryscope.app.Ui;
+import com.batteryscope.app.core.Shell;
+import com.batteryscope.app.data.BatteryReader;
+import com.batteryscope.app.data.Repo;
+import com.batteryscope.app.data.Snap;
+import com.batteryscope.app.data.StatsEngine;
+import com.batteryscope.app.ui.MainActivity;
+
+public class MonitorService extends Service {
+
+    public static final int NOTIFY_ID = 1001;
+    private static final String CH = "monitor";
+
+    private Handler h;
+    private BatteryReader reader;
+    private volatile Snap last;
+    private Thread worker;
+    private volatile boolean running = true;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        Ui.init(this);
+        h = new Handler(Looper.getMainLooper());
+        reader = new BatteryReader(this);
+        createChannel();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        startAsForeground();
+        if (worker == null || !worker.isAlive()) {
+            running = true;
+            worker = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    loop();
+                }
+            }, "bs-monitor");
+            worker.setDaemon(true);
+            worker.start();
+        }
+        return START_STICKY;
+    }
+
+    private void startAsForeground() {
+        Notification.Builder b;
+        if (Build.VERSION.SDK_INT >= 26) {
+            b = new Notification.Builder(this, CH);
+        } else {
+            b = new Notification.Builder(this);
+        }
+        Intent i = new Intent(this, MainActivity.class);
+        PendingIntent pi = PendingIntent.getActivity(this, 0, i,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        b.setSmallIcon(R.drawable.ic_notify)
+                .setContentTitle("电量检测系统")
+                .setContentText("正在采集电量与功耗数据")
+                .setContentIntent(pi)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true);
+        Notification n = b.build();
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIFY_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else {
+            startForeground(NOTIFY_ID, n);
+        }
+    }
+
+    private void createChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            NotificationChannel c = new NotificationChannel(CH, "电池监控", NotificationManager.IMPORTANCE_MIN);
+            c.setShowBadge(false);
+            c.setDescription("实时采集电量、功率、电压与温度");
+            nm.createNotificationChannel(c);
+        }
+    }
+
+    private void loop() {
+        long lastStats = Prefs.lastStats();
+        long lastNotify = 0;
+        long lastDeep = 0;
+        long next = System.currentTimeMillis();
+        while (running) {
+            int sec = Math.max(1, Prefs.interval());
+            next += sec * 1000L;
+            try {
+                long now0 = System.currentTimeMillis();
+                // 深度读取（sysfs 明细）按时间节流到 60 秒一次，保证高频采样的时间精度
+                boolean deep = Shell.active() && (now0 - lastDeep > 60000L);
+                if (deep) lastDeep = now0;
+                Snap s = reader.read(deep);
+                last = s;
+                App.repo().insert(s);
+
+                long now = System.currentTimeMillis();
+                // 通知栏最多 5 秒刷新一次，避免 1 秒采样时频繁推通知抢占渲染
+                if (now - lastNotify > 5000L) {
+                    updateNotification(s);
+                    lastNotify = now;
+                }
+
+                boolean active = Shell.active();
+                if (active && now - lastStats > 10 * 60 * 1000L) {
+                    StatsEngine.updateNow();
+                    lastStats = now;
+                }
+                if (!active && now - Shell.lastDetect() > 30 * 60 * 1000L) {
+                    Shell.detect(false);
+                }
+            } catch (Throwable ignored) {
+            }
+            // 按绝对时间对齐，避免"读数耗时"累积成采样漂移
+            long wait = next - System.currentTimeMillis();
+            while (running && wait > 0) {
+                try {
+                    Thread.sleep(Math.min(200L, wait));
+                } catch (InterruptedException e) {
+                    return;
+                }
+                wait = next - System.currentTimeMillis();
+            }
+            if (wait < -2000L) next = System.currentTimeMillis();
+        }
+    }
+
+    private void updateNotification(Snap s) {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                    ? new Notification.Builder(this, CH) : new Notification.Builder(this);
+            Intent i = new Intent(this, MainActivity.class);
+            PendingIntent pi = PendingIntent.getActivity(this, 0, i,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            String txt = String.format("%d%% · %s · %s", s.level,
+                    Fmt.power(s.watt()), Fmt.temp(s.tempTenth));
+            b.setSmallIcon(R.drawable.ic_notify)
+                    .setContentTitle("电量检测系统")
+                    .setContentText(txt)
+                    .setContentIntent(pi)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true);
+            nm.notify(NOTIFY_ID, b.build());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static Snap lastSnap() {
+        return null;
+    }
+
+    @Override
+    public void onDestroy() {
+        running = false;
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    public static void ensureRunning(Context c) {
+        if (!Prefs.serviceOn()) return;
+        try {
+            Intent i = new Intent(c, MonitorService.class);
+            if (Build.VERSION.SDK_INT >= 26) {
+                c.startForegroundService(i);
+            } else {
+                c.startService(i);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void stop(Context c) {
+        try {
+            c.stopService(new Intent(c, MonitorService.class));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static Repo repo() {
+        return App.repo();
+    }
+}
