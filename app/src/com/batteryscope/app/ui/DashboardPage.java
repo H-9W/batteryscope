@@ -316,7 +316,10 @@ public class DashboardPage extends Page {
         }
         int color;
         String label;
-        if (trusted == 0) {
+        if (r.warming) {
+            color = C.text3;
+            label = "校准中";
+        } else if (trusted == 0) {
             color = C.text3;
             label = r.count > 0 ? "满电静止" : "等待读数";
         } else if (trusted == 1) {
@@ -347,7 +350,11 @@ public class DashboardPage extends Page {
             verifyStatus.setBackground(Shapes.round(C.withAlpha(color, C.dark ? 0.20f : 0.12f), 11));
         }
         verifyConsensus.setText(r.count > 0 ? Fmt.power(r.consensus / 1000.0) : "--");
-        if (trusted >= 2) {
+        if (r.warming) {
+            int sec = r.samples * 4;
+            verifyConfidence.setText("已采集 " + sec + " 秒 / 24 秒");
+            verifyConfidence.setTextColor(C.text3);
+        } else if (trusted >= 2) {
             verifyConfidence.setText("一致性 " + r.confidence + "%");
             verifyConfidence.setTextColor(r.level == PowerVerify.BAD ? C.orange : C.text3);
         } else {
@@ -416,12 +423,18 @@ public class DashboardPage extends Page {
                 + "  ·  B↔D " + pairText(r.pair[4])
                 + "  ·  C↔D " + pairText(r.pair[5]));
         String note;
-        if (trusted >= 2) {
+        if (r.warming) {
+            note = "正在校准：已采集 " + (r.samples * 4) + " 秒（样本 " + r.samples
+                    + " 帧），满 24 秒后自动开始四路交叉比对";
+        } else if (trusted >= 2) {
             note = "A/B 为瞬时电流（45 秒均值），C 为长窗净值"
                     + (r.win[PowerVerify.C] > 0 ? "（" + Math.round(r.win[PowerVerify.C]) + " 秒）" : "")
                     + "，D 为短窗差分"
                     + (r.win[PowerVerify.D] > 0 ? "（" + Math.round(r.win[PowerVerify.D]) + " 秒）" : "")
                     + "；插 USB 涓流时瞬时值高于净值属正常";
+            if (r.histSec > 0 && r.histSec < 45) {
+                note = note + "；历史仅 " + r.histSec + " 秒，比满 45 秒时略低一档";
+            }
         } else if (trusted == 1) {
             note = "正在累积样本：A 路积分与 C/D 路回归需要 20~90 秒窗口，随后自动开始交叉比对";
         } else if (r.count > 0) {
@@ -449,12 +462,17 @@ public class DashboardPage extends Page {
                         LinearLayout vv = Ui.row(ctx);
                         vv.addView(Ui.value(ctx, r.count > 0 ? Fmt.power(r.consensus / 1000.0) : "--", 30),
                                 Ui.lpw(1));
-                        vv.addView(s.pill("一致性 " + r.confidence + "%",
-                                r.level == PowerVerify.BAD ? C.orange
-                                        : (r.level == PowerVerify.OK ? C.green : C.text3)));
+                        int pillColor = r.warming ? C.text3
+                                : (r.level == PowerVerify.BAD ? C.orange
+                                : (r.level == PowerVerify.OK ? C.green : C.text3));
+                        String pillText = r.warming ? "校准中" : "一致性 " + r.confidence + "%";
+                        vv.addView(s.pill(pillText, pillColor));
                         hero.addView(vv);
                         TextView sub = s.text("有效源 " + r.count + " / " + PowerVerify.N
-                                + " · 最大跨度 " + Fmt.power(r.spread / 1000.0), 11.5f, C.text3);
+                                + " · 最大跨度 " + Fmt.power(r.spread / 1000.0)
+                                + "\n已采集 " + (r.samples * 4) + " 秒 · 样本 " + r.samples
+                                + " 帧 · 历史覆盖 " + r.histSec + " 秒"
+                                + (r.warming ? "（不足 24 秒，暂不出结论）" : ""), 11.5f, C.text3);
                         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                         slp.topMargin = Ui.dp(3);
@@ -511,7 +529,19 @@ public class DashboardPage extends Page {
                                 11.5f, C.text3);
                         s.add(note, 12);
 
-                        s.primaryAction("刷新一次", new Runnable() {
+                        s.pairActions("A/B/C/D 是什么", new Runnable() {
+                            @Override
+                            public void run() {
+                                s.close();
+                                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                                        new Runnable() {
+                                            @Override
+                                            public void run() {
+                                                DataGuide.open(host);
+                                            }
+                                        }, 260);
+                            }
+                        }, "刷新一次", new Runnable() {
                             @Override
                             public void run() {
                                 refreshLive(true);
@@ -669,13 +699,10 @@ public class DashboardPage extends Page {
         Repo.DayBar today = repo.dayBar(LocalDate.now());
         tvMah.setText(Fmt.mah(today.mah));
 
-        double pct = 0;
-        if (today.pctStart > 0 && today.pctStart >= today.pctEnd) {
-            pct = today.pctStart - today.pctEnd;
-        } else {
-            pct = today.mah / 40.0;
-        }
-        tvPct.setText("≈ " + Fmt.pct(pct) + " 电量 · 采样 " + today.samples + " 次");
+        // 百分比一律按「损耗量 ÷ 40 mAh」折算：起止电量差里混着充电回升，
+        // 拿它当损耗会出现「0 mAh 却掉了 54%」的矛盾读数，所以只在明细页单独展示起止电量
+        double pct = today.mah / 40.0;
+        tvPct.setText("≈ " + Fmt.pct(pct) + " 电量（40 mAh ≈ 1%） · 采样 " + today.samples + " 次");
 
         long spanMs = Math.max(1, System.currentTimeMillis() - (today.start + 60_000L));
         double hours = spanMs / 3600_000.0;
@@ -786,6 +813,17 @@ public class DashboardPage extends Page {
                         today.mah / 40.0 / Math.max(0.2,
                                 (System.currentTimeMillis() - (today.start + 60_000L)) / 3600000.0))));
                 cmp.addView(s.infoRow("起止电量", Fmt.pct(today.pctStart) + " → " + Fmt.pct(today.pctEnd)));
+                // 对账：24 根柱子加起来必须等于上面的今日累计，否则说明有样本落到了但没进小时桶
+                double hSum = 0;
+                for (int i = 0; i < 24; i++) hSum += today.hours[i];
+                double gap = Math.abs(hSum - today.mah);
+                TextView rec = s.text("小时合计 " + Fmt.mah(hSum) + " · 今日累计 " + Fmt.mah(today.mah)
+                        + (gap <= 0.5 ? "  →  对得上" : "  →  差 " + Fmt.mah(gap) + "（可能刚好跨天）"),
+                        11, gap <= 0.5 ? C.green : C.orange);
+                LinearLayout.LayoutParams rclp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rclp.topMargin = Ui.dp(7);
+                cmp.addView(rec, rclp);
                 s.add(cmp, 8);
 
                 s.section("组件占比", "今日");
@@ -800,8 +838,9 @@ public class DashboardPage extends Page {
                 }
                 s.add(comp, 8);
 
-                TextView note = s.text("损耗取电荷计数器差值的绝对值，充电时段不累计；"
-                        + "设备长期插着电源时今日损耗会一直是 0，这是正常的。", 11.5f, C.text3);
+                TextView note = s.text("这就电池自己的记账器掉了多少电，掉了多少记多少；充电的时候不掉电，所以不累计。"
+                        + "一直插着电源的话，今日损耗会一直是 0，这是正常现象，不是没记录。"
+                        + "下面每小时一根柱子，柱子的高度就是那一个小时用掉的电。", 11.5f, C.text3);
                 s.add(note, 12);
             }
         }));

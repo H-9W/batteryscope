@@ -15,6 +15,7 @@ import com.batteryscope.app.Fmt;
 import com.batteryscope.app.Ui;
 import com.batteryscope.app.core.LiveStream;
 import com.batteryscope.app.core.Shell;
+import com.batteryscope.app.data.BatteryAudit;
 import com.batteryscope.app.data.Repo;
 import com.batteryscope.app.data.Snap;
 
@@ -33,7 +34,10 @@ public class DetailPage extends Page {
     private final float[] statBuf = new float[LiveStream.CAP];
     private final long[] statTs = new long[LiveStream.CAP];
 
-    private TextView vVolt, vCur, vTemp, vLevel, vFull, vDesign, vHealth, vCycle, vTech, vStatus;
+    private TextView vVolt, vCur, vTemp, vLevel, vFull, vDesign, vHealth, vCycle, vTech, vStatus,
+            vSysHealth, tHealthSub, tSysSub, tFullSub, tCycleSub, tAuditVal;
+    private BatteryAudit audit;
+    private long auditAt;
     private BarChart dayChart, hourChart;
     private TextView tv30, tv24;
     private LinearLayout chargeBox;
@@ -100,19 +104,46 @@ public class DetailPage extends Page {
         vCycle = Ui.value(ctx, "--", 13);
         vTech = Ui.value(ctx, "--", 13);
         vStatus = Ui.value(ctx, "--", 13);
+        vSysHealth = Ui.value(ctx, "--", 13);
+
+        tHealthSub = Ui.tv(ctx, "满充容量 ÷ 设计容量", 10.5f, Ui.REG, C.text3);
+        tSysSub = Ui.tv(ctx, "安全等级，不等于容量", 10.5f, Ui.REG, C.text3);
+        tFullSub = Ui.tv(ctx, "现在最多能装多少电", 10.5f, Ui.REG, C.text3);
+        tCycleSub = Ui.tv(ctx, "完整充放一次算一次", 10.5f, Ui.REG, C.text3);
+
         info.addView(infoRow("实时电压", vVolt));
         info.addView(infoRow("实时电流", vCur));
         info.addView(infoRow("电池温度", vTemp));
         info.addView(divider());
         info.addView(infoRow("当前电量", vLevel));
-        info.addView(infoRow("满充容量", vFull));
+        info.addView(subRow("满充容量", tFullSub, vFull));
         info.addView(infoRow("设计容量", vDesign));
-        info.addView(infoRow("健康度", vHealth));
-        info.addView(infoRow("循环次数", vCycle));
+        info.addView(subRow("容量健康度", tHealthSub, vHealth));
+        info.addView(subRow("系统状态", tSysSub, vSysHealth));
+        info.addView(subRow("循环次数", tCycleSub, vCycle));
         info.addView(divider());
         info.addView(infoRow("电池技术", vTech));
-        info.addView(infoRow("充电状态", vStatus));
+        info.addView(infoRow("电池状态", vStatus));
         add(info, 0);
+
+        // 三路交叉核对入口（1.2 新增：健康度不再只给一个裸数字）
+        GlassCard auditCard = card(24, 4);
+        LinearLayout auditRow = Ui.row(ctx);
+        auditRow.setPadding(Ui.dp(12), Ui.dp(12), Ui.dp(12), Ui.dp(12));
+        auditRow.addView(Ui.tv(ctx, "电池数据核对", 13.5f, Ui.SEMI, C.text));
+        View af = new View(ctx);
+        auditRow.addView(af, Ui.lpw(1));
+        tAuditVal = Ui.tv(ctx, "三路交叉验证", 12.5f, Ui.SEMI, C.accent);
+        auditRow.addView(tAuditVal);
+        auditRow.addView(Ui.tv(ctx, " ›", 14, Ui.SEMI, C.accent));
+        auditCard.addView(auditRow);
+        auditRow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                auditSheet();
+            }
+        });
+        add(auditCard, 8);
 
         // ---------------- 充电记录
         section("充电记录", "插拔一次记一条");
@@ -521,33 +552,180 @@ public class DetailPage extends Page {
                 && a.get(java.util.Calendar.DAY_OF_YEAR) == b.get(java.util.Calendar.DAY_OF_YEAR);
     }
 
+    /**
+     * 电池参数统一走 BatteryAudit：满充/设计/健康度/循环/技术/系统状态一次算完，
+     * 慢变量 10 分钟内不重复读，避免每 5 秒起一次 root 进程。
+     */
     private void loadSys(final Snap s) {
-        if (!Shell.active() || loadingSys) return;
+        if (loadingSys) return;
+        if (audit != null && System.currentTimeMillis() - auditAt < 60000) {
+            applyAudit(audit);
+            return;
+        }
         loadingSys = true;
         new Thread(new Runnable() {
             @Override
             public void run() {
-                // 容量/循环这类慢变量 10 分钟读一次就够，不必每 5 秒再起进程
-                Shell.SysData sd = Shell.readSysfsDetail();
-                final Shell.SysData f = sd;
+                final BatteryAudit a;
+                try {
+                    a = BatteryAudit.run();
+                } catch (Throwable t) {
+                    loadingSys = false;
+                    return;
+                }
+                auditAt = System.currentTimeMillis();
                 main.post(new Runnable() {
                     @Override
                     public void run() {
                         loadingSys = false;
-                        if (!f.ok) return;
-                        vFull.setText(f.fullUah > 0 ? Fmt.mah(f.fullUah / 1000.0) : "--");
-                        vDesign.setText(f.designUah > 0 ? Fmt.mah(f.designUah / 1000.0) : "--");
-                        if (f.fullUah > 0 && f.designUah > 0) {
-                            double h = f.fullUah * 100.0 / f.designUah;
-                            vHealth.setText(String.format(Locale.US, "%.1f%%", h));
-                        } else {
-                            vHealth.setText("需 Root 读取");
-                        }
-                        vCycle.setText(f.cycles >= 0 ? f.cycles + " 次" : "无该节点");
+                        audit = a;
+                        applyAudit(a);
                     }
                 });
             }
-        }, "detail-sysfs").start();
+        }, "detail-audit").start();
+    }
+
+    /** 把核对结果铺到电池信息区（含每行的白话副标题） */
+    private void applyAudit(BatteryAudit a) {
+        vFull.setText(a.fullText());
+        vDesign.setText(a.designText());
+        vHealth.setText(a.healthText2());
+        tHealthSub.setText(a.healthPct < 0 ? "读不到满充容量" : a.healthGrade());
+        vSysHealth.setText(a.sysHealthText);
+        tSysSub.setText("安全等级，不等于容量");
+        vCycle.setText(a.cycleText());
+        tCycleSub.setText(a.cycles > 0
+                ? (a.cycles >= 500 ? "用得比较久了" : "正常范围")
+                : "完整充放一次算一次");
+        vTech.setText(a.techText());
+        tFullSub.setText(a.healthPct < 0 ? "现在最多能装多少电" : "现在最多能装 " + a.healthText2());
+        tAuditVal.setText(a.confText());
+        tAuditVal.setTextColor(a.confidence == BatteryAudit.CONF_LOW ? C.orange : C.accent);
+    }
+
+    /** 「电池数据核对」二级页面：三路估算摆在一起，外加为什么要三路 */
+    private void auditSheet() {
+        final BatteryAudit a = audit;
+        if (a == null) {
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    final BatteryAudit r;
+                    try {
+                        r = BatteryAudit.run();
+                    } catch (Throwable t) {
+                        return;
+                    }
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            audit = r;
+                            auditAt = System.currentTimeMillis();
+                            showAuditSheet(r);
+                        }
+                    });
+                }
+            }, "audit-sheet").start();
+            return;
+        }
+        showAuditSheet(a);
+    }
+
+    private void showAuditSheet(final BatteryAudit a) {
+        host.openSheet(new Sheet(host, "电池数据核对", "三路交叉 · 以容量为准").body(new Sheet.Body() {
+            @Override
+            public void build(final Sheet s) {
+                GlassCard hero = s.card(28, 18);
+                hero.strong(true);
+                LinearLayout top = Ui.row(ctx);
+                top.addView(Ui.tv(ctx, "容量健康度", 12, Ui.REG, C.text3));
+                top.addView(new View(ctx), Ui.lpw(1));
+                top.addView(s.pill(a.confText(), a.confidence == BatteryAudit.CONF_LOW ? C.orange : C.accent));
+                hero.addView(top);
+                LinearLayout vv = Ui.row(ctx);
+                vv.addView(Ui.value(ctx, a.healthText2(), 34), Ui.lpw(1));
+                TextView grade = Ui.tv(ctx, a.healthGrade(), 13, Ui.SEMI,
+                        a.healthPct >= 85 ? C.green : (a.healthPct >= 70 ? C.orange : C.red));
+                grade.setGravity(Gravity.END);
+                vv.addView(grade);
+                hero.addView(vv);
+                TextView range = Ui.tv(ctx, a.fullText() + " / " + a.designText()
+                        + "   ·   " + a.cycleText(), 11.5f, Ui.REG, C.text2);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.topMargin = Ui.dp(5);
+                hero.addView(range, rlp);
+                s.add(hero, 2);
+
+                s.section("三路估算", "互相独立的算法");
+                GlassCard paths = s.card(26, 16);
+                paths.addView(s.infoRow("① 内核学习值", a.fullText()));
+                paths.addView(subLine(s, "电池管理芯片按每次充放电学出来的满充容量，最接近真实"));
+                paths.addView(s.infoRow("② 电量仓比例推定", a.ccEstMah > 0 ? Fmt.mah(a.ccEstMah) : "不可用"));
+                paths.addView(subLine(s, "电荷计数器 ÷ 当前电量。只在 20%–90% 之间采用，"
+                        + "长期不校准会漂，所以当参考"));
+                paths.addView(s.infoRow("③ 充电会话推定",
+                        a.sessionEstMah > 0 ? Fmt.mah(a.sessionEstMah) : "样本不足"));
+                paths.addView(subLine(s, a.sessionCount > 0
+                        ? "取 " + a.sessionCount + " 次「涨幅 ≥10%、充入 ≥300 mAh」的完整会话"
+                        : "多充放几次、每次跨 10 个百分点以上就会自动累积"));
+                s.add(paths, 10);
+
+                s.section("结论", null);
+                GlassCard con = s.card(26, 16);
+                TextView v = s.text(a.verdict, 13, C.text);
+                v.setTypeface(Ui.SEMI);
+                con.addView(v);
+                TextView n = s.text(a.note, 11.5f, C.text2);
+                LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                nlp.topMargin = Ui.dp(8);
+                con.addView(n, nlp);
+                s.add(con, 8);
+
+                s.primaryAction("这些数字是怎么来的", new Runnable() {
+                    @Override
+                    public void run() {
+                        s.close();
+                        main.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                DataGuide.open(host);
+                            }
+                        }, 260);
+                    }
+                });
+            }
+        }));
+    }
+
+    private TextView subLine(Sheet s, String text) {
+        TextView t = s.text(text, 10.5f, C.text3);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = Ui.dp(3);
+        t.setLayoutParams(lp);
+        return t;
+    }
+
+    /** 标题 + 一行白话副标题 + 右侧数值 */
+    private LinearLayout subRow(String title, TextView sub, TextView value) {
+        LinearLayout r = Ui.row(ctx);
+        r.setPadding(0, Ui.dp(7), 0, Ui.dp(7));
+        LinearLayout col = Ui.column(ctx);
+        col.addView(Ui.tv(ctx, title, 13, Ui.REG, C.text2));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = Ui.dp(1);
+        col.addView(sub, slp);
+        r.addView(col, Ui.lpw(1));
+        value.setTextSize(13);
+        value.setTypeface(Ui.SEMI);
+        value.setTextColor(C.text);
+        r.addView(value, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return r;
     }
 
     private String statusText(int status, boolean plugged) {

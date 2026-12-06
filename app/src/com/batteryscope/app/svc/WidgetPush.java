@@ -44,9 +44,13 @@ public final class WidgetPush {
         try {
             AppWidgetManager m = AppWidgetManager.getInstance(c);
             int[] ids = m.getAppWidgetIds(component(c));
-            if (ids == null || ids.length == 0) return;
+            if (ids == null || ids.length == 0) {
+                PinShortcut.refreshLabel(c);
+                return;
+            }
             Snap s = current(c);
             for (int id : ids) m.updateAppWidget(id, build(c, s));
+            PinShortcut.refreshLabel(c);
         } catch (Throwable ignored) {
         }
     }

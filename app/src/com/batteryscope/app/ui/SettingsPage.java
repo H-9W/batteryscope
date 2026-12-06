@@ -166,14 +166,14 @@ public class SettingsPage extends Page {
 
         LinearLayout wr = Ui.row(ctx);
         LinearLayout wc = Ui.column(ctx);
-        wc.addView(Ui.tv(ctx, "桌面小组件", 13, Ui.SEMI, C.text));
-        TextView wsub = Ui.tv(ctx, "4×2 圆环 · 与应用同一套玻璃外观", 11.5f, Ui.REG, C.text3);
+        wc.addView(Ui.tv(ctx, "桌面小组件 / 桌面图标", 13, Ui.SEMI, C.text));
+        TextView wsub = Ui.tv(ctx, "4×2 圆环，或一个随电量变的桌面图标", 11.5f, Ui.REG, C.text3);
         wc.addView(wsub);
         wr.addView(wc, Ui.lpw(1));
-        wr.addView(smallButton("预览 / 添加", false, new Runnable() {
+        wr.addView(smallButton("放到桌面", true, new Runnable() {
             @Override
             public void run() {
-                host.previewWidget();
+                host.widgetGuide();
             }
         }));
         wr.setOnClickListener(new View.OnClickListener() {
@@ -293,21 +293,41 @@ public class SettingsPage extends Page {
         add(dc, 0);
 
         // ---------------- 口径说明
-        section("统计口径", null);
+        section("统计口径", "大白话版");
         GlassCard sc = card(24, 16);
-        TextView s1 = Ui.tv(ctx, "· 损耗量：优先取电荷计数器（charge_counter）差值的绝对值；"
-                + "无该节点时按电流积分累加。\n"
-                + "· 实时功率：电压 × 电流，按充放电状态展示，充电时符号为负。\n"
-                + "· 应用排行：读取系统 batterystats 中按 UID 的估算耗电，归因节奏跟随采样间隔"
-                + "（1 秒间隔约 5 秒差分一次，采样仍每秒一条），按日累积；1/7/15/30 天为窗口求和。\n"
-                + "· 组件占比：屏幕、处理器、待机、无线（Wi-Fi+数据）来自同一份系统数据。\n"
-                + "· 充电记录：插上电源开始记一次，拔掉结束；充入电量优先取电荷计数器差值，"
-                + "没有该节点时按电流积分，单次超过 10 小时按截断处理。\n"
-                + "· 电池健康：满充容量 / 设计容量，需要 Root 或 Shizuku 读取 sysfs。\n"
-                + "· 所有命令均为只读（dumpsys / cat），不修改系统任何设置。", 12, Ui.REG, C.text2);
+        TextView s1 = Ui.tv(ctx, "· 「今日损耗」怎么算：直接看电池自己的电量记账器掉了多少电，"
+                + "掉了多少就记多少；没有这个记账器的机型，改用「电流 × 时间」估出来，误差会大一些。\n"
+                + "· 实时功率：电压 × 电流。充电时算「进电池的功率」，放电时算「正在用掉的功率」。\n"
+                + "· 应用排行：系统每隔几秒记一次每个 App 用了多少电，我们把两次的差额攒起来，"
+                + "按天记账；1 / 7 / 15 / 30 天就是把对应天数的数加起来。\n"
+                + "· 屏幕 / 处理器 / 待机 / 无线：这四项直接抄系统的分项统计，不是我们自己算的。\n"
+                + "· 充电记录：插上电源开始记，拔掉就结束；如果一直插着超过 10 小时会截断，"
+                + "免得把睡觉时间都算成充电。\n"
+                + "· 容量健康度：满充容量 ÷ 设计容量，需要 Root 或 Shizuku 才读得到；"
+                + "三路核对结果在详情页「电池数据核对」里。\n"
+                + "· 全程只读，不改系统任何设置，也不上传任何数据。", 12, Ui.REG, C.text2);
         s1.setLineSpacing(Ui.dpf(5), 1f);
         sc.addView(s1);
         add(sc, 0);
+
+        // 1.2：所有术语集中到一个白话页面，这里只放入口
+        GlassCard gdc = card(24, 4);
+        LinearLayout gdr = Ui.row(ctx);
+        gdr.setPadding(Ui.dp(12), Ui.dp(12), Ui.dp(12), Ui.dp(12));
+        LinearLayout gdcol = Ui.column(ctx);
+        gdcol.addView(Ui.tv(ctx, "数据是怎么来的", 13.5f, Ui.SEMI, C.text));
+        gdcol.addView(Ui.tv(ctx, "多核验证、容量、健康度、循环次数，全部用大白话讲一遍",
+                11, Ui.REG, C.text3));
+        gdr.addView(gdcol, Ui.lpw(1));
+        gdr.addView(Ui.tv(ctx, "›", 15, Ui.SEMI, C.accent));
+        gdr.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                DataGuide.open(host);
+            }
+        });
+        gdc.addView(gdr);
+        add(gdc, 8);
 
         // ---------------- 关于
         section("关于", null);

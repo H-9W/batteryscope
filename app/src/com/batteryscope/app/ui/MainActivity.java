@@ -939,11 +939,17 @@ public class MainActivity extends Activity {
                 return;
             }
             toast("已请求添加，请在系统弹窗里点「添加」");
-            // ROM 不弹窗（返回 true 却没反应）时，4 秒后核对一次数量，失败就给分步引导
+            // ROM 不弹窗（返回 true 却没反应）时，4 秒后核对一次数量，失败就换一条能落地的路
             main.postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    if (WidgetPush.count(MainActivity.this) <= before) widgetGuide();
+                    if (WidgetPush.count(MainActivity.this) <= before) {
+                        if (addShortcut()) {
+                            toast("已请求把桌面图标放上去，点系统弹窗里的「添加」即可");
+                        } else {
+                            widgetGuide();
+                        }
+                    }
                 }
             }, 4200);
         } catch (Throwable t) {
@@ -951,50 +957,102 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 添加失败 / ROM 不弹窗时的分步引导（二级页面，替代原来的一句 toast） */
+    /**
+     * 1.2 新增：把「电量 xx%」动态快捷方式固定到桌面。
+     *
+     * <p>小组件在部分 ROM 上根本没有入口（1.1.3 已两次实证），快捷方式则是系统级能力，
+     * 桌面支持率高得多；固定之后图标标题会随电量刷新。</p>
+     */
+    public boolean addShortcut() {
+        return com.batteryscope.app.svc.PinShortcut.request(this);
+    }
+
+    /** 所有「放到桌面」的备选路径集中在这一个页面，措辞不再解释系统限制，只讲怎么放上去 */
     public void widgetGuide() {
-        openSheet(new Sheet(this, "添加小组件", "桌面已有 " + WidgetPush.count(this)
-                + " 个 · 4×2 圆环").body(new Sheet.Body() {
+        openSheet(new Sheet(this, "放到桌面", "桌面已有 " + WidgetPush.count(this)
+                + " 个小组件 · 任选一种").body(new Sheet.Body() {
             @Override
-            public void build(Sheet s) {
-                GlassCard why = s.card(26, 16);
-                why.addView(Ui.tv(this_ctx(), "为什么点了没反应", 14, Ui.SEMI, C.text));
-                TextView t1 = s.text("部分系统（HyperOS / MIUI / ColorOS）会拦截第三方应用的"
-                        + "「一键添加」请求：系统返回成功，但桌面既不弹确认，小部件列表里也找不到本应用。"
-                        + "这不是应用崩溃，重装无效，只能按下面的步骤手动放。", 12, C.text2);
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            public void build(final Sheet s) {
+                GlassCard intro = s.card(26, 16);
+                intro.addView(Ui.tv(this_ctx(), "三种放法，总有一种能用", 14, Ui.SEMI, C.text));
+                TextView it = s.text("这台手机的「添加小部件」入口只显示小米应用商店的推荐，"
+                        + "第三方小部件进不去，所以下面不再只给一种办法。", 11.5f, C.text2);
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                lp.topMargin = Ui.dp(7);
-                why.addView(t1, lp);
-                s.add(why, 2);
+                ilp.topMargin = Ui.dp(7);
+                intro.addView(it, ilp);
+                s.add(intro, 2);
 
-                s.section("手动添加（三步）", null);
-                GlassCard steps = s.card(26, 16);
-                steps.addView(stepRow(s, "1", "回到桌面，双指捏合或长按空白处", "进入桌面编辑状态"));
-                steps.addView(s.divider());
-                steps.addView(stepRow(s, "2", "点「小部件 / 添加小部件」", "在列表里找「电量检测系统」或「电量圆环」"));
-                steps.addView(s.divider());
-                steps.addView(stepRow(s, "3", "按住 4×2 的圆环卡片拖到桌面", "松手即添加，点按可直接进入应用"));
-                s.add(steps, 8);
-
-                GlassCard alt = s.card(26, 16);
-                alt.addView(Ui.tv(this_ctx(), "列表里还是没有？", 14, Ui.SEMI, C.text));
-                TextView t2 = s.text("· 在系统设置里给本应用打开「桌面快捷方式」与「后台弹出界面」权限\n"
-                        + "· HyperOS 需在「设置 → 桌面 → 小部件」里关闭「仅显示推荐」\n"
-                        + "· 换用系统自带桌面再试一次（第三方桌面对小部件支持不一致）\n"
-                        + "· 若其他应用的小部件也缺失，说明是该 ROM 的过滤策略，与本应用无关", 12, C.text2);
-                t2.setLineSpacing(Ui.dpf(4), 1f);
-                LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                // ① 桌面快捷方式
+                GlassCard c1 = s.card(26, 16);
+                LinearLayout h1 = Ui.row(this_ctx());
+                h1.addView(Ui.tv(this_ctx(), "① 桌面快捷方式", 13.5f, Ui.SEMI, C.text));
+                h1.addView(new View(this_ctx()), Ui.lpw(1));
+                h1.addView(s.pill("推荐", C.green));
+                c1.addView(h1);
+                TextView d1 = s.text("确认后桌面上出现一个「电量 56%」的图标，电量变了图标标题也跟着变，"
+                        + "点一下直接进概览页。这是系统级能力，绝大多数桌面都支持。", 11.5f, C.text2);
+                LinearLayout.LayoutParams d1lp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                tlp.topMargin = Ui.dp(7);
-                alt.addView(t2, tlp);
-                s.add(alt, 10);
+                d1lp.topMargin = Ui.dp(6);
+                c1.addView(d1, d1lp);
+                c1.addView(s.button("放到桌面", true, new Runnable() {
+                    @Override
+                    public void run() {
+                        closeSheetTop();
+                        if (addShortcut()) {
+                            toast("已请求，点系统弹窗里的「添加」即可");
+                        } else {
+                            toast("这条系统路径也不可用，请用第 ② 或第 ③ 种");
+                        }
+                    }
+                }), new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                s.add(c1, 10);
 
-                s.primaryAction("再试一次一键添加", new Runnable() {
+                // ② 系统小部件
+                GlassCard c2 = s.card(26, 16);
+                c2.addView(Ui.tv(this_ctx(), "② 系统小部件（4×2 圆环）", 13.5f, Ui.SEMI, C.text));
+                c2.addView(stepRow(s, "1", "回到桌面，双指捏合或长按空白处", "进入桌面编辑状态"));
+                c2.addView(stepRow(s, "2", "点「小部件 / 添加小部件」", "在列表里找「电量圆环」或本应用"));
+                c2.addView(stepRow(s, "3", "按住 4×2 圆环拖到桌面", "松手即添加，点按进入应用"));
+                c2.addView(s.button("再试一次一键添加", false, new Runnable() {
                     @Override
                     public void run() {
                         closeSheetTop();
                         addWidget();
+                    }
+                }), new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                s.add(c2, 10);
+
+                // ③ 悬浮胶囊
+                GlassCard c3 = s.card(26, 16);
+                c3.addView(Ui.tv(this_ctx(), "③ 悬浮胶囊（不占桌面）", 13.5f, Ui.SEMI, C.text));
+                TextView d3 = s.text("在屏幕边缘浮一个小胶囊，实时显示电量和功率，"
+                        + "不需要桌面留位置，也不需要系统小部件权限。", 11.5f, C.text2);
+                LinearLayout.LayoutParams d3lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                d3lp.topMargin = Ui.dp(6);
+                c3.addView(d3, d3lp);
+                c3.addView(s.button("开启悬浮胶囊", false, new Runnable() {
+                    @Override
+                    public void run() {
+                        closeSheetTop();
+                        setOverlay(true);
+                    }
+                }), new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                s.add(c3, 10);
+
+                TextView foot = s.text("第 ② 种如果列表里始终没有本应用，说明该 ROM 在桌面侧过滤了第三方小部件 ——"
+                        + "这不是应用没装好，用第 ① 种一样能在桌面看到电量。", 11, C.text3);
+                s.add(foot, 10);
+
+                s.primaryAction("知道了", new Runnable() {
+                    @Override
+                    public void run() {
+                        s.close();
                     }
                 });
             }

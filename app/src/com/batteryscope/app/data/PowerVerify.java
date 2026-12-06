@@ -57,6 +57,14 @@ public final class PowerVerify {
         public int cReason;
         /** D 路状态：0 正常，1 窗口不足，2 无变化 */
         public int dReason;
+        /** 已采集帧数（每帧 4 秒） */
+        public int samples;
+        /** 历史覆盖秒数，0 表示只有一帧 */
+        public long histSec;
+        /** 距离上一帧断了多久（秒）；刚打开应用时用来判断数据新鲜度 */
+        public double gapSec;
+        /** true = 采集不足 6 帧（≈24 秒），此刻只显示「校准中」不下结论 */
+        public boolean warming;
     }
 
     private static final int HIST = 96;                 // 4 秒 × 96 ≈ 6.4 分钟
@@ -78,7 +86,14 @@ public final class PowerVerify {
     public static synchronized Result verify(Snap s) {
         Result r = new Result();
         if (s == null) return r;
+        long prevTs = hHead >= 0 ? hTs[hHead] : 0;
         push(s);
+        r.samples = hCount;
+        r.gapSec = prevTs > 0 ? (s.ts - prevTs) / 1000.0 : 0;
+        if (hCount >= 2) {
+            int oldest = (hHead - hCount + 1 + HIST * 2) % HIST;
+            r.histSec = (hTs[hHead] - hTs[oldest]) / 1000L;
+        }
 
         int volt = s.voltMv > 0 ? s.voltMv : lastVolt();
 
@@ -195,7 +210,18 @@ public final class PowerVerify {
             }
         }
         if (instN > 0) {
-            r.consensus = instSum / instN;
+            // 按抖动加权：读数跳得厉害的那一路少给权重，避免它把综合值拽偏
+            double wSum = 0;
+            double wVal = 0;
+            for (int i = 0; i < 2; i++) {
+                if (r.src[i] != SRC_DIRECT) continue;
+                double m = r.mw[i];
+                double sg = r.sigma[i] > 0 ? r.sigma[i] : 0;
+                double w = 1.0 / (1.0 + sg / Math.max(50.0, m));
+                wSum += w;
+                wVal += w * m;
+            }
+            r.consensus = wSum > 0 ? wVal / wSum : instSum / instN;
         } else if (integN > 0) {
             r.consensus = integSum / integN;
         } else if (valid > 0) {
@@ -251,8 +277,19 @@ public final class PowerVerify {
             }
         }
         int jitterPenalty = jitter >= 40 ? 20 : (jitter >= 20 ? 8 : 0);
+        // 窗口没铺满 45 秒 / 距离上一帧断得太久，扣分但照常出数，由 UI 标注原因
+        int windowPenalty = r.histSec > 0 && r.histSec < 45 ? 15 : 0;
+        int stalePenalty = r.gapSec > 30 ? 10 : 0;
 
-        r.confidence = Math.max(0, Math.min(100, 100 - worst - jitterPenalty));
+        r.confidence = Math.max(0, Math.min(100,
+                100 - worst - jitterPenalty - windowPenalty - stalePenalty));
+        // 采集不足 6 帧（≈24 秒）时窗口还没铺开：数值照给，但只报「校准中」、不给分数
+        if (r.samples < 6) {
+            r.warming = true;
+            r.level = NONE;
+            r.confidence = 0;
+            return r;
+        }
         r.level = worst <= 15 ? OK : (worst <= 35 ? WARN : BAD);
         return r;
     }

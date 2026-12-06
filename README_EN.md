@@ -8,11 +8,11 @@
 
 <p>A pure-Java Android battery & power monitor with a fully Chinese UI, liquid-glass design,<br />and two activation channels: <b>Root</b> and <b>Shizuku</b>.</p>
 
-![Version](https://img.shields.io/badge/version-1.1.3-2EA043?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.2-2EA043?style=flat-square)
 ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white&style=flat-square)
 ![targetSdk](https://img.shields.io/badge/targetSdk-36-4285F4?style=flat-square)
-![Java](https://img.shields.io/badge/Java-10.8k%20lines-E76F00?logo=openjdk&logoColor=white&style=flat-square)
-![Size](https://img.shields.io/badge/APK-487%20KB-7C3AED?style=flat-square)
+![Java](https://img.shields.io/badge/Java-11.7k%20lines-E76F00?logo=openjdk&logoColor=white&style=flat-square)
+![Size](https://img.shields.io/badge/APK-495%20KB-7C3AED?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-2EA043?style=flat-square)
 
 [**Download APK**](../../releases/latest) &nbsp;·&nbsp; [中文说明](README.md) &nbsp;·&nbsp; [Issues](../../issues)
@@ -42,13 +42,14 @@
 - Absolute-time aligned sampling with ≤ 2 ms jitter; `batterystats` attribution is paced by the sampling interval itself (1 s interval ≈ one attribution every 5 s, since a dump costs 200–400 ms of system CPU).
 - A single long-lived privileged process (Root `su -c` loop or a Shizuku remote process) streams `current_now / voltage_now` at 5 Hz into a 3-minute ring buffer shared by the waveform, power readout, ETA and verification panel.
 - Battery level follows the system status-bar `level / scale`; vendor `BATTERY_PROPERTY_CAPACITY` is only a fallback, fixing ColorOS devices that report 100% while the UI shows 90-something.
-- No AndroidX or Material dependency; all views are hand-drawn on the framework. APK is **487 KB**.
+- No AndroidX or Material dependency; all views are hand-drawn on the framework. APK is **495 KB**.
 
 ### Download
 
 | Version | Date | APK | Size | Highlights |
 | --- | --- | --- | --- | --- |
-| **v1.1.3** (latest) | 2026-12-06 | [BatteryScope-1.1.3.apk](../../releases/download/v1.1.3/BatteryScope-1.1.3.apk) | 487 KB | dialogs replaced by second-level pages, continuous live waveform, four-way power verification, GitHub entry, reworked widget with add-guide, circular theme reveal, charge/data upgrade |
+| **v1.2** (latest) | 2026-12-06 | [BatteryScope-1.2.apk](../../releases/download/v1.2/BatteryScope-1.2.apk) | 495 KB | Home-screen placement finally works (shortcut / widget / capsule), three-way battery capacity audit, health vs. system status explained separately, plain-language "where do these numbers come from" page, calibration progress in multi-core check, per-hour reconciliation, plain-language metrics wording |
+| v1.1.3 | 2026-12-06 | [BatteryScope-1.1.3.apk](../../releases/download/v1.1.3/BatteryScope-1.1.3.apk) | 487 KB | dialogs replaced by second-level pages, continuous live waveform, four-way power verification, GitHub entry, reworked widget with add-guide, circular theme reveal, charge/data upgrade |
 | v1.1.2 | 2026-12-06 | [BatteryScope-1.1.2.apk](../../releases/download/v1.1.2/BatteryScope-1.1.2.apk) | 458 KB | historical charge peaks corrected, "view all charge records", clear charge history, charging-aware widget footer, second-precision backup names |
 | v1.0.3 | 2026-12-06 | [BatteryScope-1.0.3.apk](../../releases/download/v1.0.3/BatteryScope-1.0.3.apk) | 414 KB | single-file HTML report, 5 Hz waveform, zero-jank theme pipeline, Shizuku remote process |
 | v1.0.0 | 2026-12-05 | [BatteryScope-1.0.0.apk](../../releases/download/v1.0.0/BatteryScope-1.0.0.apk) | 374 KB | first public release |
@@ -80,7 +81,7 @@ The app declares **no INTERNET permission**. Nothing leaves the device: all read
 
 ### Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) — v1.1.3 turns every dialog into a full-screen second-level page, keeps the live waveform continuous (the privileged channel is pinned by the foreground service with gap filling), expands verification to four sources with six pairwise deltas, adds a day-over-day comparison and hourly detail for today's drain, top-app share and a 30-day per-app trend, a `%/h` charge rate plus per-session detail, a 4×2 glass widget with a pin-result callback and step-by-step guide, a circular theme reveal, a GitHub entry in settings, and DB v5 (plug type / average voltage); v1.1.2 cleans bogus historical peaks (single-frame spikes had logged 46 W / 67 W USB sessions), adds a "view all charge records" list, a "clear charge history" action, a charging-aware widget footer and second-precision backup filenames; v1.1.1 added charge-session tracking, JSON backup/restore and a 4×2 home widget; v1.0.3 added HTML export, a 5 Hz live stream with a rebuilt waveform, a zero-jank theme pipeline, Shizuku remote-process reads, and incremental `day_stat` / `hour_stat` tables.
+See [CHANGELOG.md](CHANGELOG.md) — v1.2 adds a real home-screen path (dynamic shortcut pinned via requestPinShortcut, 4×2 widget, floating capsule), three-way capacity cross-check, a plain-language explainer page, calibration states in multi-core verification, and plain-language metric wording. v1.1.3 turned every dialog into a full-screen second-level page, keeps the live waveform continuous (the privileged channel is pinned by the foreground service with gap filling), expands verification to four sources with six pairwise deltas, adds a day-over-day comparison and hourly detail for today's drain, top-app share and a 30-day per-app trend, a `%/h` charge rate plus per-session detail, a 4×2 glass widget with a pin-result callback and step-by-step guide, a circular theme reveal, a GitHub entry in settings, and DB v5 (plug type / average voltage); v1.1.2 cleans bogus historical peaks (single-frame spikes had logged 46 W / 67 W USB sessions), adds a "view all charge records" list, a "clear charge history" action, a charging-aware widget footer and second-precision backup filenames; v1.1.1 added charge-session tracking, JSON backup/restore and a 4×2 home widget; v1.0.3 added HTML export, a 5 Hz live stream with a rebuilt waveform, a zero-jank theme pipeline, Shizuku remote-process reads, and incremental `day_stat` / `hour_stat` tables.
 
 ### License
 

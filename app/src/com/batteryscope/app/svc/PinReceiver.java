@@ -18,6 +18,18 @@ public class PinReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context c, Intent i) {
         if (i == null) return;
+        if (PinShortcut.PIN_ACTION.equals(i.getAction())) {
+            try {
+                Toast.makeText(c.getApplicationContext(), "已放到桌面，图标会显示当前电量",
+                        Toast.LENGTH_SHORT).show();
+            } catch (Throwable ignored) {
+            }
+            try {
+                PinShortcut.refreshLabel(c.getApplicationContext());
+            } catch (Throwable ignored) {
+            }
+            return;
+        }
         int id = i.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, -1);
         // 先按当前数据画一遍，不等系统 30 分钟的默认节拍
         try {
