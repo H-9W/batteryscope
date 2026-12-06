@@ -37,7 +37,8 @@ import java.time.format.DateTimeFormatter;
 public final class Backup {
 
     public static final String FOLDER = "电量检测导出";
-    private static final int SCHEMA = 1;
+    /** 1.1.3 起 schema=2：充电记录多了 plug / volt_avg 两个字段，导入端仍兼容 schema=1 */
+    private static final int SCHEMA = 2;
 
     private Backup() {
     }
@@ -78,10 +79,10 @@ public final class Backup {
                     "SELECT uid,mah,ts FROM uid_cum",
                     new String[]{"uid", "mah", "ts"}));
             root.put("charge", table(db,
-                    "SELECT start_ts,end_ts,pct_start,pct_end,mah,peak_mw,avg_mw,temp_max,temp_min,done" +
-                            " FROM charge ORDER BY start_ts",
+                    "SELECT start_ts,end_ts,pct_start,pct_end,mah,peak_mw,avg_mw,temp_max,temp_min,"
+                            + "done,plug,volt_avg FROM charge ORDER BY start_ts",
                     new String[]{"start_ts", "end_ts", "pct_start", "pct_end", "mah", "peak_mw",
-                            "avg_mw", "temp_max", "temp_min", "done"}));
+                            "avg_mw", "temp_max", "temp_min", "done", "plug", "volt_avg"}));
         } catch (Exception e) {
             throw new IOException("组装备份失败：" + e.getMessage());
         }
@@ -184,7 +185,7 @@ public final class Backup {
                     new String[]{"uid", "mah", "ts"});
             n += insert(db, root.optJSONArray("charge"), "charge",
                     new String[]{"start_ts", "end_ts", "pct_start", "pct_end", "mah", "peak_mw",
-                            "avg_mw", "temp_max", "temp_min", "done"});
+                            "avg_mw", "temp_max", "temp_min", "done", "plug", "volt_avg"});
             // 导入的是旧版本备份时，峰值可能带着早期算法的毛刺，这里顺手抹平
             db.execSQL("UPDATE charge SET peak_mw=0 WHERE peak_mw<0 OR (peak_mw>0 AND peak_mw>"
                     + "max(" + Repo.PEAK_FLOOR_MW + ",avg_mw*3))");

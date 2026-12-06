@@ -14,6 +14,8 @@ public class Snap {
     public int powerMw;
     public boolean charging;
     public boolean plugged;
+    /** 电源类型（BatteryManager.EXTRA_PLUGGED）：1 充电器 / 2 USB / 4 无线 / 8 底座，0 未插 */
+    public int plug;
     public boolean screenOn;
     public String topPkg;
 

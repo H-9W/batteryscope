@@ -22,8 +22,14 @@ import com.batteryscope.app.core.LiveStream;
 public class LiveChart extends View {
 
     private static final long WINDOW_MS = 120_000L;   // 展示最近 2 分钟
-    /** 采样断档阈值：超过这个间隔的两点之间不连线（5Hz 正常间隔约 190ms） */
-    private static final long GAP_MS = 900L;
+    /**
+     * 大断档阈值（1.1.3）。正常采样 190ms 一帧；超过 6 秒基本是通道重连。
+     * 旧版超过 900ms 就直接断开画笔，于是 su 会话重连的那几秒把曲线切成两簇碎段 ——
+     * 现在任何间隔都连成一条线，大断档处先水平"垫"到新样本再继续，是一条平台而不是裂缝。
+     */
+    private static final long BRIDGE_MS = 6000L;
+    /** 右端延伸窗口：这一帧之后的空白最多垫 1.6 秒，再久就说明数据真的断了 */
+    private static final long HEAD_MS = 1600L;
     private static final float PAD = 6f;
 
     private final float[] vals = new float[LiveStream.CAP];
@@ -199,14 +205,12 @@ public class LiveChart extends View {
         float prevX = px[first];
         float prevY = py[first];
         for (int i = first + 1; i < count; i++) {
-            // 断档（服务重启 / 息屏）不能连成一条斜线，否则画出来是一条假的趋势
-            if (tss[i] - tss[i - 1] > GAP_MS) {
-                path.lineTo(prevX, prevY);
-                area.lineTo(prevX, prevY);
-                area.lineTo(prevX, h - pad);
-                area.close();
-                path.moveTo(px[i], py[i]);
-                area.moveTo(px[i], h - pad);
+            if (tss[i] - tss[i - 1] > BRIDGE_MS) {
+                // 通道重连造成的大空洞：先沿上一个值水平延到新样本的横坐标，再接着画。
+                // 这样曲线是一条带平台的连续线，永远不会出现"断开的两簇"。
+                path.lineTo(px[i], prevY);
+                area.lineTo(px[i], prevY);
+                path.lineTo(px[i], py[i]);
                 area.lineTo(px[i], py[i]);
                 prevX = px[i];
                 prevY = py[i];
@@ -226,7 +230,7 @@ public class LiveChart extends View {
         float headX = x0 + bw * ((lastDataAt - t0) / span);
         headX = Math.min(w - pad, Math.max(headX, prevX));
         float headY = py[count - 1];
-        if (now - lastDataAt <= GAP_MS && headX > prevX + 0.5f) {
+        if (now - lastDataAt <= HEAD_MS && headX > prevX + 0.5f) {
             path.lineTo(headX, headY);
             area.lineTo(headX, headY);
         } else {

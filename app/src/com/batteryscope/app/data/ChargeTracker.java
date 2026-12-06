@@ -32,6 +32,9 @@ public final class ChargeTracker {
     private double peakMw;
     private double mahCc;       // 电荷计数器差值
     private double mahInt;      // 电流积分
+    /** 窗口平均电压（mV）：用来判断这一路电源实际给了多少伏，同一次会话里按时间加权 */
+    private double voltSum;
+    private long voltDt;
     /** 最近 7 帧功率，峰值取它们的中位数：真实的充电功率是平的，单帧毛刺不该成为"峰值" */
     private final double[] recentMw = new double[7];
     private int recentIdx;
@@ -66,7 +69,7 @@ public final class ChargeTracker {
                 return;
             }
             if (open != null) close(repo, open.end > open.start ? open.end : now, s);
-            id = repo.chargeBegin(now, s.levelPct(), temp(s));
+            id = repo.chargeBegin(now, s.levelPct(), temp(s), s.plug);
             start = now;
             lastTs = now;
             lastSave = 0;
@@ -78,6 +81,8 @@ public final class ChargeTracker {
             peakMw = 0;
             mahCc = 0;
             mahInt = 0;
+            voltSum = 0;
+            voltDt = 0;
             recentIdx = 0;
             for (int i = 0; i < recentMw.length; i++) recentMw[i] = 0;
             ccStart = s.ccUah;
@@ -94,6 +99,10 @@ public final class ChargeTracker {
             }
             double ma = Math.abs(s.curUa) / 1000.0;
             if (ma > 0 && ma < 20000) mahInt += ma * dt / 3600000.0;
+            if (s.voltMv > 1000) {
+                voltSum += s.voltMv * (double) dt;
+                voltDt += dt;
+            }
         }
         lastTs = now;
 
@@ -151,14 +160,19 @@ public final class ChargeTracker {
 
     private void save(Repo repo, long now, Snap s) {
         repo.chargeUpdate(id, now, s.levelPct(), mah(), peakForSave(), avgMw(),
-                tempMax, tempMin <= 0 ? temp(s) : tempMin, false);
+                tempMax, tempMin <= 0 ? temp(s) : tempMin, avgVoltMv(), false);
     }
 
     private void close(Repo repo, long now, Snap s) {
         if (id <= 0) return;
         repo.chargeUpdate(id, now, s.levelPct(), mah(), peakForSave(), avgMw(),
-                tempMax, tempMin <= 0 ? temp(s) : tempMin, true);
+                tempMax, tempMin <= 0 ? temp(s) : tempMin, avgVoltMv(), true);
         id = -1;
+    }
+
+    /** 时间加权的窗口电压（mV），没采到返回 0 */
+    private double avgVoltMv() {
+        return voltDt > 0 ? voltSum / voltDt : 0;
     }
 
     public synchronized boolean active() {

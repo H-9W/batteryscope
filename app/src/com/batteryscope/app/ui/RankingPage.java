@@ -21,6 +21,7 @@ import com.batteryscope.app.Ui;
 import com.batteryscope.app.core.Shell;
 import com.batteryscope.app.data.Repo;
 
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -200,7 +201,8 @@ public class RankingPage extends Page {
 
             GlassCard listCard = card(26, 14);
             listCard.blur(false);
-            listCard.addView(listHeader(shown.size(), items.size()));
+            listCard.addView(listHeader(shown.size(), items.size(),
+                    shown.isEmpty() ? null : shown.get(0), total));
 
             double max = 0;
             for (Item it : shown) max = Math.max(max, it.d.mah);
@@ -307,14 +309,26 @@ public class RankingPage extends Page {
 
     // ---------------------------------------------------------------- 列表
 
-    private LinearLayout listHeader(int shown, int all) {
+    private LinearLayout listHeader(int shown, int all, Item first, double total) {
+        LinearLayout box = Ui.column(ctx);
         LinearLayout r = Ui.row(ctx);
-        r.setPadding(0, 0, 0, Ui.dp(5));
+        r.setPadding(0, 0, 0, Ui.dp(4));
         r.addView(Ui.tv(ctx, "应用与系统", 14, Ui.SEMI, C.text));
         r.addView(new View(ctx), Ui.lpw(1));
         r.addView(Ui.tv(ctx, shown == all ? "共 " + all + " 项" : "显示 " + shown + " / " + all,
                 11.5f, Ui.REG, C.text3));
-        return r;
+        box.addView(r);
+        if (first != null && total > 0 && top) {
+            // 1.1.3：榜首一句话结论，不用再去心算百分比
+            String pct = shareText(first.d.mah, total);
+            TextView note = Ui.tv(ctx, "榜首 " + first.info.label + " · 占总量 " + pct
+                    + " · 点任意一行看单应用 30 天趋势", 10.5f, Ui.REG, C.text3);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = Ui.dp(2);
+            box.addView(note, lp);
+        }
+        return box;
     }
 
     private LinearLayout rankRow(int rank, Item it, double max, double total,
@@ -400,7 +414,105 @@ public class RankingPage extends Page {
                     .setInterpolator(new DecelerateInterpolator(1.4f))
                     .start();
         }
+        final Item item = it;
+        final double tot = total;
+        wrap.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                appDetail(item, tot);
+            }
+        });
         return wrap;
+    }
+
+    // ---------------------------------------------------------------- 单应用明细（二级页面）
+
+    private void appDetail(final Item it, final double total) {
+        final double[] daily = repo.appDaily(it.d.uid, 30);
+        double s7 = 0;
+        for (int i = Math.max(0, daily.length - 7); i < daily.length; i++) s7 += daily[i];
+        double s30 = 0;
+        for (double v : daily) s30 += v;
+        final double sum7 = s7;
+        final double sum30 = s30;
+        final String label = String.valueOf(it.info.label);
+        host.openSheet(new Sheet(host, "应用明细", label).body(new Sheet.Body() {
+            @Override
+            public void build(Sheet s) {
+                GlassCard hero = s.card(28, 18);
+                hero.strong(true);
+                LinearLayout hr = Ui.row(ctx);
+                ImageView icon = new ImageView(ctx);
+                icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                IconLoader.into(icon, it.d.uid, it.d.pkg, Ui.dp(46));
+                hr.addView(icon, new LinearLayout.LayoutParams(Ui.dp(46), Ui.dp(46)));
+                LinearLayout mid = Ui.column(ctx);
+                mid.setPadding(Ui.dp(12), 0, 0, 0);
+                TextView nm = Ui.tv(ctx, label, 15, Ui.SEMI, C.text);
+                nm.setMaxLines(1);
+                nm.setEllipsize(TextUtils.TruncateAt.END);
+                mid.addView(nm);
+                TextView pk = Ui.tv(ctx, (it.d.pkg == null ? "系统 UID" : it.d.pkg), 11, Ui.REG, C.text3);
+                pk.setMaxLines(1);
+                pk.setEllipsize(TextUtils.TruncateAt.END);
+                mid.addView(pk);
+                hr.addView(mid, Ui.lpw(1));
+                if (it.info.system) hr.addView(s.pill("系统", C.text3));
+                hero.addView(hr);
+
+                LinearLayout nums = Ui.row(ctx);
+                nums.setPadding(0, Ui.dp(14), 0, 0);
+                numCell(nums, "30 天合计", Fmt.mah(sum30));
+                numCell(nums, "日均", Fmt.mah(sum30 / 30.0));
+                numCell(nums, "占总量", total > 0 ? Math.round(sum30 / total * 100) + "%" : "--");
+                hero.addView(nums);
+                s.add(hero, 2);
+
+                s.section("近 30 天趋势", "按日");
+                GlassCard c = s.card(26, 16);
+                BarChart chart = new BarChart(ctx);
+                float[] v = new float[30];
+                String[] labels = new String[30];
+                LocalDate first = LocalDate.now().minusDays(29);
+                for (int i = 0; i < 30; i++) {
+                    v[i] = (float) daily[i];
+                    labels[i] = (i % 5 == 0 || i == 29) ? first.plusDays(i).toString().substring(5) : "";
+                }
+                chart.setData(v, labels, 29, C.accent);
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(130));
+                c.addView(chart, clp);
+                TextView sub = s.text("近 7 天 " + Fmt.mah(sum7) + " · 日均 " + Fmt.mah(sum7 / 7.0),
+                        11.5f, C.text3);
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                slp.topMargin = Ui.dp(8);
+                c.addView(sub, slp);
+                s.add(c, 8);
+
+                s.section("标识", null);
+                GlassCard idc = s.card(24, 16);
+                idc.addView(s.infoRow("UID", String.valueOf(it.d.uid)));
+                idc.addView(s.infoRow("包名", it.d.pkg == null ? "无" : it.d.pkg));
+                idc.addView(s.infoRow("类别", it.info.system ? "系统" : "应用"));
+                s.add(idc, 8);
+
+                TextView note = s.text("损耗来自系统 batterystats 的 UID 级估算，按采样间隔差分累积；"
+                        + "共享 UID 已自动匹配到主包，纯系统 UID 单独归类。", 11.5f, C.text3);
+                s.add(note, 12);
+            }
+        }));
+    }
+
+    private void numCell(LinearLayout box, String label, String value) {
+        LinearLayout c = Ui.column(ctx);
+        c.addView(Ui.value(ctx, value, 15));
+        TextView l = Ui.tv(ctx, label, 10.5f, Ui.REG, C.text3);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Ui.dp(1);
+        c.addView(l, lp);
+        box.addView(c, Ui.lpw(1));
     }
 
     private View listDivider() {

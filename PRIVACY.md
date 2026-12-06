@@ -6,6 +6,7 @@
 
 - `AndroidManifest.xml` 未声明 `android.permission.INTERNET`，应用在网络层面不具备出网能力。
 - 没有统计 SDK、广告 SDK、崩溃上报或远程配置，代码中不存在任何 HTTP 请求。
+- 设置页的「GitHub 仓库」只是发一条 `ACTION_VIEW` 把地址交给系统浏览器打开，应用本身仍然不出网。
 
 ## 数据存在哪里
 

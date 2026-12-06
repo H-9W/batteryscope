@@ -19,6 +19,7 @@ import com.batteryscope.app.Prefs;
 import com.batteryscope.app.R;
 import com.batteryscope.app.Ui;
 import com.batteryscope.app.core.Shell;
+import com.batteryscope.app.core.LiveStream;
 import com.batteryscope.app.data.BatteryReader;
 import com.batteryscope.app.data.ChargeTracker;
 import com.batteryscope.app.data.Repo;
@@ -50,6 +51,11 @@ public class MonitorService extends Service {
         // 每次服务起来顺手抹一遍历史异常峰值：老版本写进去的 46 W / 67 W 不该一直留着
         try {
             App.repo().clampChargePeaks();
+        } catch (Throwable ignored) {
+        }
+        // 1.1.3：实时流由前台服务常驻持有，切页 / 退回桌面都不再反复重开 su 会话
+        try {
+            LiveStream.pin(this);
         } catch (Throwable ignored) {
         }
     }
@@ -195,6 +201,10 @@ public class MonitorService extends Service {
         try {
             // 把进行中的充电会话写盘，下次启动接着算
             tracker.flush(App.repo(), last);
+        } catch (Throwable ignored) {
+        }
+        try {
+            LiveStream.unpin();
         } catch (Throwable ignored) {
         }
         super.onDestroy();

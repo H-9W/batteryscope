@@ -50,8 +50,12 @@ public final class HtmlExport {
         List<Repo.DayBar> bars = repo.bars(30);
         List<Repo.AppDrain> apps = repo.appDrains(30, 200);
         Map<String, Double> comps = repo.compTotals(30);
+        // 1.1.3：报告里补上充电历史与今日小时分布，单文件就能看完全部维度
+        List<Repo.ChargeRec> charges = repo.charges(60);
+        Repo.DayBar today = repo.dayBar(LocalDate.now());
+        Repo.ChargeSum chgSum = repo.chargeSummary(30);
 
-        String html = build(recent, totalSamples, bars, apps, comps, now);
+        String html = build(recent, totalSamples, bars, apps, comps, charges, today, chgSum, now);
 
         String stamp = DateTimeFormatter.ofPattern("yyyy-MM-dd-HHmm").format(LocalDateTime.now());
         String name = "电量检测-" + stamp + ".html";
@@ -86,8 +90,9 @@ public final class HtmlExport {
 
     private static String build(List<Snap> samples, long totalSamples, List<Repo.DayBar> bars,
                                 List<Repo.AppDrain> apps, Map<String, Double> comps,
-                                long now) {
-        double today = bars.isEmpty() ? 0 : bars.get(bars.size() - 1).mah;
+                                List<Repo.ChargeRec> charges, Repo.DayBar today,
+                                Repo.ChargeSum chgSum, long now) {
+        double todayMah = today == null ? 0 : today.mah;
         double total30 = 0;
         double total7 = 0;
         for (int i = 0; i < bars.size(); i++) {
@@ -106,6 +111,7 @@ public final class HtmlExport {
         sb.append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n");
         sb.append("<title>电量检测系统 · 数据导出 ").append(esc(Fmt.full(now))).append("</title>\n");
         sb.append("<style>\n").append(CSS).append("</style>\n</head>\n<body>\n");
+        sb.append("<button id=\"themeBtn\" class=\"theme-btn\" onclick=\"cycleTheme()\">主题：跟随</button>\n");
 
         // 顶部
         sb.append("<header class=\"hero\">\n");
@@ -119,10 +125,34 @@ public final class HtmlExport {
 
         // KPI
         sb.append("<section class=\"kpis\">\n");
-        kpi(sb, "今日损耗", Fmt.mah(today), "电荷计数器差值");
+        kpi(sb, "今日损耗", Fmt.mah(todayMah), "电荷计数器差值");
         kpi(sb, "近 7 天", Fmt.mah(total7), "日均 " + Fmt.mah(total7 / 7.0));
         kpi(sb, "近 30 天", Fmt.mah(total30), "日均 " + Fmt.mah(total30 / 30.0));
+        kpi(sb, "充电（近 30 天）", chgSum.count + " 次", "合计充入 " + Fmt.mah(chgSum.mah));
         kpi(sb, "采样记录", String.valueOf(totalSamples), "全库累计，每 " + intervalSec() + " 秒一条");
+        sb.append("</section>\n");
+
+        // 今日逐小时
+        sb.append("<section class=\"card\">\n<h2>今日逐小时</h2>\n");
+        if (today == null || todayMah <= 0.01) {
+            sb.append("<p class=\"muted\">今天还没有产生放电记录。设备插着电源时系统不累计放电量。</p>\n");
+        } else {
+            double hourMax = 0.001;
+            for (int i = 0; i < 24; i++) hourMax = Math.max(hourMax, today.hours[i]);
+            sb.append("<div class=\"bars hbars\">\n");
+            for (int i = 0; i < 24; i++) {
+                int hh = (int) Math.max(2, Math.round(today.hours[i] / hourMax * 100));
+                sb.append("<div class=\"bar-wrap\" title=\"")
+                        .append(i).append(":00 ").append(esc(Fmt.mah(today.hours[i]))).append("\">");
+                sb.append("<div class=\"bar\" style=\"height:").append(hh).append("%\"></div>");
+                sb.append("<span class=\"bar-x\">").append(i % 3 == 0 ? String.valueOf(i) : "")
+                        .append("</span></div>\n");
+            }
+            sb.append("</div>\n");
+            sb.append("<p class=\"muted\">采样 ").append(today.samples).append(" 次 · 起止电量 ")
+                    .append(Math.round(today.pctStart)).append("% → ")
+                    .append(Math.round(today.pctEnd)).append("%</p>\n");
+        }
         sb.append("</section>\n");
 
         // 30 天柱状图
@@ -171,6 +201,38 @@ public final class HtmlExport {
         }
         sb.append("</section>\n");
 
+        // 充电记录
+        sb.append("<section class=\"card\">\n<h2>充电记录（最近 ").append(charges.size())
+                .append(" 次）</h2>\n");
+        int done = 0;
+        for (Repo.ChargeRec r : charges) if (r.done && r.mah > 0) done++;
+        if (done == 0) {
+            sb.append("<p class=\"muted\">还没有已完成的充电记录。插上电源开始记录，拔掉即生成一条。</p>\n");
+        } else {
+            sb.append("<div class=\"table-scroll\"><table><thead><tr><th>开始</th><th>时长</th>")
+                    .append("<th class=\"num\">电量</th><th class=\"num\">充入</th>")
+                    .append("<th class=\"num\">均功率</th><th class=\"num\">峰值</th>")
+                    .append("<th class=\"num\">最高温</th><th>电源</th></tr></thead><tbody>\n");
+            for (Repo.ChargeRec r : charges) {
+                if (!r.done || r.mah <= 0) continue;
+                sb.append("<tr><td class=\"mono\">").append(esc(Fmt.full(r.start)))
+                        .append("</td><td>").append(esc(Fmt.dur(r.durMs())))
+                        .append("</td><td class=\"num\">").append(Math.round(r.pctStart)).append("%→")
+                        .append(Math.round(r.pctEnd)).append('%')
+                        .append("</td><td class=\"num\">").append(esc(Fmt.mah(r.mah)))
+                        .append("</td><td class=\"num\">")
+                        .append(r.avgMw > 0 ? esc(Fmt.power(r.avgMw / 1000.0)) : "--")
+                        .append("</td><td class=\"num\">")
+                        .append(r.peakMw > 0 ? esc(Fmt.power(r.peakMw / 1000.0)) : "--")
+                        .append("</td><td class=\"num\">")
+                        .append(r.tempMax > 0
+                                ? String.format(java.util.Locale.US, "%.1f℃", r.tempMax) : "--")
+                        .append("</td><td>").append(esc(r.plugLabel())).append("</td></tr>\n");
+            }
+            sb.append("</tbody></table></div>\n");
+        }
+        sb.append("</section>\n");
+
         // 应用排行
         sb.append("<section class=\"card\">\n<h2>应用排行（近 30 天）</h2>\n");
         if (apps.isEmpty()) {
@@ -194,10 +256,11 @@ public final class HtmlExport {
         }
         sb.append("</section>\n");
 
-        // 采样明细（倒序，最多 MAX_ROWS 行）
-        sb.append("<section class=\"card\">\n<h2>采样明细</h2>\n");
-        sb.append("<p class=\"muted\">全库共 ").append(totalSamples).append(" 条，下表按时间倒序展示最近 ")
-                .append(samples.size()).append(" 条</p>\n");
+        // 采样明细（倒序，最多 MAX_ROWS 行）——1.1.3 改成默认折叠，报告拉开时先看结论
+        sb.append("<section class=\"card\">\n");
+        sb.append("<details><summary>采样明细 <span class=\"muted\">（全库 ")
+                .append(totalSamples).append(" 条，这里展示最近 ")
+                .append(samples.size()).append(" 条）</span></summary>\n");
         if (samples.isEmpty()) {
             sb.append("<p class=\"muted\">暂无采样数据</p>\n");
         } else {
@@ -221,7 +284,7 @@ public final class HtmlExport {
             }
             sb.append("</tbody></table></div>\n");
         }
-        sb.append("</section>\n");
+        sb.append("</details>\n</section>\n");
 
         sb.append("<footer><p>统计口径：损耗量取电荷计数器（charge_counter）差值的绝对值，无该节点时按电流积分累加；")
                 .append("应用与系统耗电来自系统 batterystats 的 UID 级估算，按采样间隔做差分累积；")
@@ -287,8 +350,11 @@ public final class HtmlExport {
                 return "手电筒";
             case "memory":
                 return "内存";
+            case "other":
+            case "rest":
+                return "其他";
             default:
-                return key;
+                return "其他";
         }
     }
 
@@ -373,13 +439,40 @@ public final class HtmlExport {
                     + "overflow:hidden}.mini i{display:block;height:100%;"
                     + "background:linear-gradient(90deg,var(--accent),var(--accent2))}\n"
                     + ".table-scroll{max-height:460px;overflow:auto;border-radius:12px}\n"
+                    + ".hbars{height:110px}\n"
+                    + ".hbars .bar{max-width:20px}\n"
+                    + "details summary{cursor:pointer;font-size:15px;font-weight:600;padding:4px 0 10px;"
+                    + "color:var(--txt);list-style:none}\n"
+                    + "details summary::-webkit-details-marker{display:none}\n"
+                    + "details summary::before{content:'▸ ';color:var(--accent)}\n"
+                    + "details[open] summary::before{content:'▾ '}\n"
+                    + "details summary .muted{font-weight:400}\n"
+                    + ".theme-btn{position:fixed;right:14px;top:14px;z-index:9;padding:6px 12px;"
+                    + "border-radius:12px;border:1px solid var(--line);background:var(--card);"
+                    + "color:var(--txt2);font-size:12px;cursor:pointer}\n"
+                    + "[data-theme=light]{--bg:#f4f6fa;--card:#ffffff;--txt:#0f1115;--txt2:#5c6270;"
+                    + "--txt3:#8a909c;--line:#e6e9f0;--accent:#2b62ff;--accent2:#6c8dff;"
+                    + "--bar:#2b62ff;--track:#eef1f7}\n"
+                    + "[data-theme=dark]{--bg:#07090d;--card:#11141b;--txt:#f3f5fa;--txt2:#a9afc0;"
+                    + "--txt3:#737a8a;--line:#1f232c;--accent:#5b8cff;--accent2:#8aa9ff;"
+                    + "--bar:#5b8cff;--track:#1a1e26}\n"
                     + "footer{margin-top:18px;padding:14px 4px;border-top:1px solid var(--line);"
                     + "color:var(--txt2);font-size:12px}\n"
-                    + "@media print{.card,.kpi{border-color:#ddd;box-shadow:none}body{background:#fff}.search{display:none}}";
+                    + "@media print{.card,.kpi{border-color:#ddd;box-shadow:none}body{background:#fff}"
+                    + ".search,.theme-btn{display:none}}";
 
     private static final String JS =
             "function filterRows(){var q=(document.getElementById('q').value||'').toLowerCase();"
                     + "var rows=document.querySelectorAll('#appTable tbody tr');"
                     + "for(var i=0;i<rows.length;i++){var k=rows[i].getAttribute('data-k')||'';"
-                    + "rows[i].style.display=(!q||k.indexOf(q)>=0)?'':'none';}}";
+                    + "rows[i].style.display=(!q||k.indexOf(q)>=0)?'':'none';}}\n"
+                    + "function applyTheme(){var t=localStorage.getItem('bs-theme')||'auto';"
+                    + "var b=document.getElementById('themeBtn');"
+                    + "if(t==='auto'){document.documentElement.removeAttribute('data-theme');"
+                    + "b.textContent='主题：跟随';}else{document.documentElement.setAttribute('data-theme',t);"
+                    + "b.textContent='主题：'+(t==='dark'?'深色':'浅色');}}\n"
+                    + "function cycleTheme(){var m=['auto','light','dark'];"
+                    + "var cur=localStorage.getItem('bs-theme')||'auto';"
+                    + "cur=m[(m.indexOf(cur)+1)%3];localStorage.setItem('bs-theme',cur);applyTheme();}\n"
+                    + "applyTheme();";
 }

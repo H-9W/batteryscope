@@ -41,11 +41,14 @@ public final class LiveStream {
 
     private static volatile boolean alive = false;
     private static volatile Thread worker;
+    private static volatile Thread fillThread;
     private static volatile Process curProc;
     private static volatile int refs = 0;
     private static volatile Context appCtx;
     private static volatile Runnable onSample;
     private static volatile boolean privileged = false;
+    /** 1.1.3：前台服务常驻持有。界面切页 / 退到后台只减引用，不销毁常驻进程 */
+    private static volatile boolean pinned = false;
 
     private LiveStream() {
     }
@@ -56,29 +59,99 @@ public final class LiveStream {
     public static synchronized void acquire(Context c) {
         if (c != null) appCtx = c.getApplicationContext();
         refs++;
-        if (worker == null || !worker.isAlive()) {
-            final Context app = appCtx;
-            worker = new Thread(new Runnable() {
-                @Override
-                public void run() {
-                    loop(app);
-                }
-            }, "bs-live-stream");
-            worker.setDaemon(true);
-            worker.start();
-        }
+        ensureWorker();
+    }
+
+    /**
+     * 常驻持有（1.1.3）。
+     *
+     * 1.1.2 只有界面在用：切到别的页 / 退到后台 refs 归零就销毁 su 会话，
+     * 下次进来重新申请授权，SukiSU 弹一次"已授予超级用户权限"要等好几秒，
+     * 这段空窗在波形上就是一条断口。改成前台服务一直开着这条会话，
+     * 波形、ETA、多核验证都吃同一份连续数据。
+     */
+    public static synchronized void pin(Context c) {
+        if (c != null) appCtx = c.getApplicationContext();
+        pinned = true;
+        ensureWorker();
+        ensureFill();
+    }
+
+    public static synchronized void unpin() {
+        pinned = false;
+        if (refs == 0) shutdown();
+    }
+
+    public static boolean pinned() {
+        return pinned;
+    }
+
+    /** 是否还有人在用（常驻持有或界面引用） */
+    private static boolean want() {
+        return pinned || refs > 0;
     }
 
     public static synchronized void release() {
         refs = Math.max(0, refs - 1);
-        if (refs == 0) {
-            // 先杀掉常驻进程，readLine() 才会立刻返回，线程不会卡在阻塞读上
-            destroy(curProc);
-            curProc = null;
-            Thread w = worker;
-            worker = null;
-            if (w != null) w.interrupt();
-        }
+        if (!want()) shutdown();
+    }
+
+    private static void shutdown() {
+        // 先杀掉常驻进程，readLine() 才会立刻返回，线程不会卡在阻塞读上
+        destroy(curProc);
+        curProc = null;
+        Thread w = worker;
+        worker = null;
+        if (w != null) w.interrupt();
+        Thread f = fillThread;
+        fillThread = null;
+        if (f != null) f.interrupt();
+    }
+
+    private static void ensureWorker() {
+        if (worker != null && worker.isAlive()) return;
+        final Context app = appCtx;
+        worker = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                loop(app);
+            }
+        }, "bs-live-stream");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /**
+     * 断档补齐线程：特权通道读不动（su 进程假死 / 管理器正在弹授权）时，
+     * 用框架电池属性把这段时间续上，图表不会出现整段空白；持续 7 秒没新样本就强制重连。
+     */
+    private static void ensureFill() {
+        if (fillThread != null && fillThread.isAlive()) return;
+        final Context app = appCtx;
+        fillThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                FrameworkSampler fs = new FrameworkSampler(app);
+                while (want()) {
+                    try {
+                        long ts = lastTs();
+                        long now = System.currentTimeMillis();
+                        if (ts > 0 && now - ts > 2400L) {
+                            fs.sample();
+                            if (now - ts > 7000L) {
+                                // 假死：销毁后 readLine 立刻返回，循环会自动重开一条会话
+                                destroy(curProc);
+                                curProc = null;
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    sleep(900L);
+                }
+            }
+        }, "bs-live-fill");
+        fillThread.setDaemon(true);
+        fillThread.start();
     }
 
     public static boolean alive() {
@@ -227,7 +300,7 @@ public final class LiveStream {
 
     private static void loop(Context app) {
         boolean first = true;
-        while (refs > 0) {
+        while (want()) {
             Process p = null;
             BufferedReader br = null;
             try {
@@ -245,14 +318,14 @@ public final class LiveStream {
                         append(0, 0, 0, 0);
                     }
                     String line;
-                    while (refs > 0 && (line = br.readLine()) != null) {
+                    while (want() && (line = br.readLine()) != null) {
                         if (!parse(line)) continue;
                     }
                 } else {
                     privileged = false;
                     alive = true;
                     FrameworkSampler fs = new FrameworkSampler(app);
-                    while (refs > 0) {
+                    while (want()) {
                         fs.sample();
                         sleep(SPAN_MS);
                     }
@@ -264,7 +337,7 @@ public final class LiveStream {
                 closeQuietly(br);
                 destroy(p);
             }
-            if (refs > 0) sleep(1200L);   // 通道断开后短暂退避再重连
+            if (want()) sleep(900L);   // 通道断开后短暂退避再重连
         }
         alive = false;
     }

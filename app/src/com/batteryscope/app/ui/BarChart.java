@@ -101,7 +101,11 @@ public class BarChart extends View {
             if (labels.length > i && labels[i] != null) {
                 txt.setColor(i == highlight ? C.text : C.text3);
                 txt.setTextSize(Ui.dpf(n > 20 ? 8.5f : 9.5f));
-                c.drawText(labels[i], left + bw / 2f, h - Ui.dpf(3), txt);
+                float half = txt.measureText(labels[i]) / 2f;
+                float cx = left + bw / 2f;
+                // 首尾标签贴边时向内收，避免被裁掉半个字
+                cx = Math.max(half, Math.min(w - half, cx));
+                c.drawText(labels[i], cx, h - Ui.dpf(3), txt);
             }
         }
     }

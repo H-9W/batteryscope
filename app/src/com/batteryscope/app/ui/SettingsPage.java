@@ -108,7 +108,12 @@ public class SettingsPage extends Page {
         tc.setup(THEMES, Prefs.themeMode() + 1, new Chips.OnPick() {
             @Override
             public void onPick(int index) {
-                host.applyThemeMode(index - 1);
+                // 1.1.3：把点击位置传给宿主，换肤改成从这一处圆形扩散
+                int[] xy = new int[2];
+                tc.getLocationInWindow(xy);
+                host.applyThemeMode(index - 1,
+                        xy[0] + tc.getWidth() / 2f,
+                        xy[1] + tc.getHeight() / 2f);
             }
         });
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
@@ -121,7 +126,7 @@ public class SettingsPage extends Page {
         LinearLayout mr = Ui.row(ctx);
         LinearLayout mc = Ui.column(ctx);
         mc.addView(Ui.tv(ctx, "多核验证", 13, Ui.SEMI, C.text));
-        TextView msub = Ui.tv(ctx, "框架 / 节点 / 电荷积分三路功率交叉校验", 11.5f, Ui.REG, C.text3);
+        TextView msub = Ui.tv(ctx, "框架 / 节点 / 电荷长窗 / 短窗差分四路功率交叉校验", 11.5f, Ui.REG, C.text3);
         mc.addView(msub);
         mr.addView(mc, Ui.lpw(1));
         Switch msw = new Switch(ctx);
@@ -162,7 +167,7 @@ public class SettingsPage extends Page {
         LinearLayout wr = Ui.row(ctx);
         LinearLayout wc = Ui.column(ctx);
         wc.addView(Ui.tv(ctx, "桌面小组件", 13, Ui.SEMI, C.text));
-        TextView wsub = Ui.tv(ctx, "4×2 圆环电量 + 功率温度，点按直接进应用", 11.5f, Ui.REG, C.text3);
+        TextView wsub = Ui.tv(ctx, "4×2 圆环 · 与应用同一套玻璃外观", 11.5f, Ui.REG, C.text3);
         wc.addView(wsub);
         wr.addView(wc, Ui.lpw(1));
         wr.addView(smallButton("预览 / 添加", false, new Runnable() {
@@ -171,7 +176,19 @@ public class SettingsPage extends Page {
                 host.previewWidget();
             }
         }));
+        wr.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                host.previewWidget();
+            }
+        });
         app.addView(wr);
+        TextView wstat = Ui.tv(ctx, widgetState(), 11, Ui.REG,
+                com.batteryscope.app.svc.WidgetPush.count(ctx) > 0 ? C.green : C.text3);
+        LinearLayout.LayoutParams wslp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wslp.topMargin = Ui.dp(6);
+        app.addView(wstat, wslp);
 
         app.addView(divider());
 
@@ -295,6 +312,36 @@ public class SettingsPage extends Page {
         // ---------------- 关于
         section("关于", null);
         GlassCard ac = card(24, 16);
+
+        // 1.1.3：GitHub 图标入口，点图标或整行都会跳到仓库
+        LinearLayout gr = Ui.row(ctx);
+        gr.setPadding(0, Ui.dp(2), 0, Ui.dp(12));
+        GitHubIcon gi = new GitHubIcon(ctx);
+        gr.addView(gi, new LinearLayout.LayoutParams(Ui.dp(44), Ui.dp(44)));
+        LinearLayout gc = Ui.column(ctx);
+        gc.setPadding(Ui.dp(12), 0, 0, 0);
+        gc.addView(Ui.tv(ctx, "GitHub 仓库", 14, Ui.SEMI, C.text));
+        TextView gs = Ui.tv(ctx, "H-9W/batteryscope · 源码 · 版本记录", 11.5f, Ui.REG, C.text3);
+        LinearLayout.LayoutParams gslp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        gslp.topMargin = Ui.dp(2);
+        gc.addView(gs, gslp);
+        gr.addView(gc, Ui.lpw(1));
+        gr.addView(smallButton("打开", false, new Runnable() {
+            @Override
+            public void run() {
+                host.openGitHub();
+            }
+        }));
+        gr.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                host.openGitHub();
+            }
+        });
+        ac.addView(gr);
+        ac.addView(divider());
+
         ac.addView(infoRow("应用", Ui.value(ctx, "电量检测系统 " + com.batteryscope.app.Version.NAME, 13)));
         ac.addView(infoRow("版本", Ui.value(ctx, com.batteryscope.app.Version.TAG
                 + "（versionCode " + com.batteryscope.app.Version.CODE + "）", 13)));
@@ -439,43 +486,124 @@ public class SettingsPage extends Page {
                         : (ShizukuBridge.classPresent() ? "Shizuku 已内置，未授权" : "未激活")), 13)));
     }
 
+    private String widgetState() {
+        int n = com.batteryscope.app.svc.WidgetPush.count(ctx);
+        if (n > 0) return "桌面已有 " + n + " 个，服务运行时每 30 秒刷新";
+        return "当前桌面还没有添加；点右侧预览后选择「添加到桌面」";
+    }
+
+    /** 确认类操作统一走二级页面（1.1.3）：原来用 AlertDialog，深灰底和应用的玻璃风完全两套语言 */
     private void confirmRestore() {
-        new AlertDialog.Builder(ctx)
-                .setTitle("恢复备份")
-                .setMessage("会先清空当前的日/小时汇总、应用排行、组件占比与充电记录，"
-                        + "再整份导入你选的 JSON。逐秒原始采样不受影响。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("选择文件", new DialogInterface.OnClickListener() {
+        host.openSheet(new Sheet(host, "恢复备份", "从 JSON 整份导入").body(new Sheet.Body() {
+            @Override
+            public void build(Sheet s) {
+                GlassCard c = s.card(26, 16);
+                c.addView(Ui.tv(ctx, "会发生什么", 14, Ui.SEMI, C.text));
+                TextView t = s.text("先清空当前的日/小时汇总、应用排行、组件占比与充电记录，"
+                        + "再把备份里的数据整份导入。逐秒原始采样不受影响，恢复后所有页面立即刷新。",
+                        12, C.text2);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.topMargin = Ui.dp(7);
+                c.addView(t, lp);
+                c.addView(s.divider());
+                c.addView(s.infoRow("来源", "下载/电量检测导出/ 下的 .json"));
+                c.addView(s.infoRow("兼容", "1.1 / 1.1.1 / 1.1.2 / 1.1.3 的备份"));
+                s.add(c, 2);
+                TextView note = s.text("换机或清数据前留底用。备份不含逐秒原始采样，"
+                        + "两天 1 秒采样就是十几万行，而信息已经在日汇总里。", 11.5f, C.text3);
+                s.add(note, 12);
+                s.pairActions("取消", new Runnable() {
                     @Override
-                    public void onClick(DialogInterface d, int w) {
+                    public void run() {
+                        s.close();
+                    }
+                }, "选择备份文件", new Runnable() {
+                    @Override
+                    public void run() {
+                        s.close();
                         host.restoreData();
                     }
-                }).show();
+                });
+            }
+        }));
     }
 
     private void confirmClearCharges() {
-        new AlertDialog.Builder(ctx)
-                .setTitle("清空充电记录")
-                .setMessage("只删除「插拔一次记一条」的充电历史，逐秒采样、日汇总与应用排行都保留。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("清空", new DialogInterface.OnClickListener() {
+        int cnt;
+        try {
+            cnt = repo.chargeCount();
+        } catch (Throwable t) {
+            cnt = 0;
+        }
+        final int n = cnt;
+        host.openSheet(new Sheet(host, "清空充电记录", "只删充放电历史").body(new Sheet.Body() {
+            @Override
+            public void build(Sheet s) {
+                GlassCard c = s.card(26, 16);
+                LinearLayout top = Ui.row(ctx);
+                top.addView(Ui.tv(ctx, "保留", 13, Ui.SEMI, C.text));
+                top.addView(new View(ctx), Ui.lpw(1));
+                top.addView(s.pill("不影响其它数据", C.green));
+                c.addView(top);
+                TextView keep = s.text("逐秒采样、日/小时汇总、应用排行与组件占比全部保留，"
+                        + "首页的今日损耗、排行页的占比都不会变。", 12, C.text2);
+                LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                klp.topMargin = Ui.dp(7);
+                c.addView(keep, klp);
+                c.addView(s.divider());
+                c.addView(s.infoRow("将删除", n + " 条已完成记录"));
+                c.addView(s.infoRow("正在进行的会话", "保留并继续记录"));
+                s.add(c, 2);
+                s.pairActions("取消", new Runnable() {
                     @Override
-                    public void onClick(DialogInterface d, int w) {
+                    public void run() {
+                        s.close();
+                    }
+                }, "清空 " + n + " 条", new Runnable() {
+                    @Override
+                    public void run() {
+                        s.close();
                         host.clearCharges();
                     }
-                }).show();
+                });
+            }
+        }));
     }
 
     private void confirmClear() {
-        new AlertDialog.Builder(ctx)
-                .setTitle("清空统计数据")
-                .setMessage("将删除全部采样、应用耗电与组件记录，历史排行不可恢复。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("清空", new DialogInterface.OnClickListener() {
+        host.openSheet(new Sheet(host, "清空统计数据", "此操作不可恢复").body(new Sheet.Body() {
+            @Override
+            public void build(Sheet s) {
+                GlassCard c = s.card(26, 16);
+                LinearLayout top = Ui.row(ctx);
+                top.addView(Ui.tv(ctx, "将删除", 13, Ui.SEMI, C.text));
+                top.addView(new View(ctx), Ui.lpw(1));
+                top.addView(s.pill("不可恢复", C.red));
+                c.addView(top);
+                TextView t = s.text("全部采样、日/小时汇总、应用排行、组件占比与充电记录都会被删除，"
+                        + "历史排行无法找回。建议先「备份数据」，备份文件留在"
+                        + "「下载/电量检测导出/」，随时可以恢复。", 12, C.text2);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.topMargin = Ui.dp(7);
+                c.addView(t, lp);
+                s.add(c, 2);
+                s.pairActions("先备份再清空", new Runnable() {
                     @Override
-                    public void onClick(DialogInterface d, int w) {
+                    public void run() {
+                        s.close();
+                        host.backupData();
+                    }
+                }, "直接清空", new Runnable() {
+                    @Override
+                    public void run() {
+                        s.close();
                         host.clearData();
                     }
-                }).show();
+                });
+            }
+        }));
     }
 }

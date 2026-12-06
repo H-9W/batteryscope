@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper;
 public class Db extends SQLiteOpenHelper {
 
     private static final String NAME = "batteryscope.db";
-    private static final int VERSION = 4;
+    private static final int VERSION = 5;
     private static Db inst;
 
     public static synchronized Db get(Context c) {
@@ -52,16 +52,34 @@ public class Db extends SQLiteOpenHelper {
     private void createCharge(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE IF NOT EXISTS charge(id INTEGER PRIMARY KEY AUTOINCREMENT," +
                 " start_ts INTEGER, end_ts INTEGER, pct_start REAL, pct_end REAL, mah REAL," +
-                " peak_mw REAL, avg_mw REAL, temp_max REAL, temp_min REAL, done INTEGER)");
+                " peak_mw REAL, avg_mw REAL, temp_max REAL, temp_min REAL, done INTEGER," +
+                " plug INTEGER DEFAULT 0, volt_avg REAL DEFAULT 0)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_charge_start ON charge(start_ts)");
     }
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        // 升级只加表，不动已有采样与排行数据；缺行的日汇总会自动退回扫原始表
+        // 升级只加表/加列，不动已有采样与排行数据；缺行的日汇总会自动退回扫原始表
         if (oldVersion < 2) createStats(db);
         if (oldVersion < 3) createCharge(db);
         if (oldVersion < 4) clampPeaks(db);
+        if (oldVersion < 5) addChargeDetail(db);
+    }
+
+    /**
+     * 1.1.3 数据升级：充电记录多了「电源类型」与「窗口平均电压」两列。
+     * 电源类型区分 USB / 充电器 / 无线 / 底座，平均电压用来判断这一路电源到底给了多少伏；
+     * 老记录补 0（未知），读取时按 0 处理成「未记录」，不会把历史数据弄脏。
+     */
+    private void addChargeDetail(SQLiteDatabase db) {
+        try {
+            db.execSQL("ALTER TABLE charge ADD COLUMN plug INTEGER DEFAULT 0");
+        } catch (Throwable ignored) {
+        }
+        try {
+            db.execSQL("ALTER TABLE charge ADD COLUMN volt_avg REAL DEFAULT 0");
+        } catch (Throwable ignored) {
+        }
     }
 
     /**

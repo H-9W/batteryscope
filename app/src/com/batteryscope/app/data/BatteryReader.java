@@ -54,6 +54,7 @@ public class BatteryReader {
             s.voltMv = it.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
             s.tempTenth = it.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
             s.plugged = it.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+            s.plug = it.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
             s.tech = it.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY);
         }
         s.charging = s.status == BatteryManager.BATTERY_STATUS_CHARGING

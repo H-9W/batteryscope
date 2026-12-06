@@ -1,21 +1,26 @@
 package com.batteryscope.app.data;
 
 /**
- * 多核验证：用三路互相独立的通道估算同一个功率，再做交叉比对。
+ * 多核验证：用四路互相独立的通道估算同一个功率，再做两两交叉比对。
  *
  * <p>A 框架服务：BatteryManager 的 CURRENT_NOW（或 CURRENT_AVERAGE）× 框架电压；
  * 框架电流在该机型失真时，退化为框架电荷计数器的短窗积分（标注「积分」）。<br>
- * B 系统节点：sysfs 的 current_now × voltage_now（需要 Root），取近 5 帧中值平滑。<br>
- * C 电荷积分：sysfs charge_counter 的长窗线性回归，用累计电荷算平均功率。</p>
+ * B 系统节点：sysfs 的 current_now × voltage_now（需要 Root），取近 12 帧均值压噪。<br>
+ * C 电荷积分：sysfs charge_counter 的长窗线性回归（≈6 分钟），用累计电荷算平均功率。<br>
+ * D 短窗差分：同一个电荷计数器的 60 秒窗口（1.1.3 新增）。C 看长期趋势、D 看眼前变化，
+ * 两者对不上就说明这一段时间的电荷曲线不平滑（涓流脉冲 / 拔插瞬间）。</p>
  *
- * <p>三路来自不同接口，任意两路重合即可认为该时刻功率可信；综合值只统计可信源
- * （直读 / 积分），静止零读数与量化噪声不参与判罚，避免长时间停在「数据不足」。</p>
+ * <p>判定方式：A/B 是瞬时量，C/D 是净值量；瞬时值只和瞬时值求综合，净值只和净值求综合，
+ * 两类之间用量级比对而不是百分比判罚（插 USB 涓流时瞬时功率天然高于净值）。
+ * 四路全部参与可信度评分，任意两路重合即认为该时刻功率可信。</p>
  */
 public final class PowerVerify {
 
+    public static final int N = 4;
     public static final int A = 0;
     public static final int B = 1;
     public static final int C = 2;
+    public static final int D = 3;
 
     /** 0 通过 / 1 轻微偏差 / 2 偏差偏大 / 3 数据不足 */
     public static final int OK = 0;
@@ -30,20 +35,28 @@ public final class PowerVerify {
     public static final int SRC_IDLE = 3;
 
     public static final class Result {
-        public final double[] mw = {Double.NaN, Double.NaN, Double.NaN};
+        public final double[] mw = {Double.NaN, Double.NaN, Double.NaN, Double.NaN};
         /** 各源相对综合值的偏差（%），不可用为 -1 */
-        public final int[] dev = {-1, -1, -1};
-        /** A↔B / A↔C / B↔C 的偏差（%），不可用为 -1 */
-        public final int[] pair = {-1, -1, -1};
+        public final int[] dev = {-1, -1, -1, -1};
+        /** 两两偏差：A↔B / A↔C / A↔D / B↔C / B↔D / C↔D，不可用为 -1 */
+        public final int[] pair = {-1, -1, -1, -1, -1, -1};
         /** 各源读数来源：SRC_DIRECT / SRC_INTEG / SRC_IDLE / SRC_NONE */
-        public final int[] src = {SRC_NONE, SRC_NONE, SRC_NONE};
+        public final int[] src = {SRC_NONE, SRC_NONE, SRC_NONE, SRC_NONE};
+        /** 各源的抖动（mW，近 12 帧标准差），<0 表示该类不适用 */
+        public final double[] sigma = {-1, -1, -1, -1};
+        /** 各源实际用到的窗口（秒），0 表示瞬时不涉及 */
+        public final double[] win = {0, 0, 0, 0};
         public double consensus;
         public int confidence;
         public int level = NONE;
         public int windowSec;
         public int count;
+        /** 有效源之间的最大跨度（mW），用来判断"三路一致"到底有多一致 */
+        public double spread;
         /** C 路状态：0 正常，1 窗口不足，2 窗口内电荷无变化，3 无 Root 通道 */
         public int cReason;
+        /** D 路状态：0 正常，1 窗口不足，2 无变化 */
+        public int dReason;
     }
 
     private static final int HIST = 96;                 // 4 秒 × 96 ≈ 6.4 分钟
@@ -69,7 +82,7 @@ public final class PowerVerify {
 
         int volt = s.voltMv > 0 ? s.voltMv : lastVolt();
 
-        // ---------------- B 系统节点：瞬时电流 × 电压，近 8 帧均值压噪（≈30 秒）
+        // ---------------- B 系统节点：瞬时电流 × 电压，近 12 帧均值压噪（≈45 秒）
         double bMw = Double.NaN;
         double bCur = meanRecent(hCur, 12);
         if (s.sysVoltMv > 0 && bCur != 0) {
@@ -77,6 +90,7 @@ public final class PowerVerify {
             if (bMw > 0) {
                 r.mw[B] = bMw;
                 r.src[B] = SRC_DIRECT;
+                r.sigma[B] = sigma(hCur, 12) / 1000.0 * (s.sysVoltMv / 1000.0);
             }
         }
 
@@ -86,6 +100,7 @@ public final class PowerVerify {
         double fwCur = meanRecent(hFwCur, 12);
         if (fwVolt > 0 && fwCur != 0) {
             aMw = Math.abs(fwCur) / 1000.0 * (fwVolt / 1000.0);
+            r.sigma[A] = sigma(hFwCur, 12) / 1000.0 * (fwVolt / 1000.0);
         }
         // 失真判据：亮屏设备不可能只消耗十几毫瓦，框架电流落在这一档即视为该机型未实现
         boolean distorted = !Double.isNaN(aMw) && aMw < 15;
@@ -102,6 +117,7 @@ public final class PowerVerify {
                 double v = ai[1] > 0 ? ai[1] : volt;
                 r.mw[A] = 3600.0 * ai[0] * (v / 1000.0);
                 r.src[A] = SRC_INTEG;
+                r.win[A] = ai[2];
                 r.windowSec = Math.max(r.windowSec, (int) ai[2]);
             }
         }
@@ -114,6 +130,7 @@ public final class PowerVerify {
             if (c != null) {
                 double v = c[1] > 0 ? c[1] : volt;
                 cMw = 3600.0 * c[0] * (v / 1000.0);
+                r.win[C] = c[2];
                 r.windowSec = Math.max(r.windowSec, (int) c[2]);
             } else {
                 // 计数器在窗口里一步都没动：满电静置时这是有效读数，不是缺数据
@@ -122,7 +139,7 @@ public final class PowerVerify {
                     if (!Double.isNaN(bMw) && bMw < 40) {
                         cMw = 0;
                         r.src[C] = SRC_IDLE;
-                        r.windowSec = Math.max(r.windowSec, (int) (span / 1000L));
+                        r.win[C] = span / 1000.0;
                     } else {
                         r.cReason = 2;
                     }
@@ -136,12 +153,31 @@ public final class PowerVerify {
         }
         r.mw[C] = Double.isNaN(cMw) ? Double.NaN : cMw;
 
-        // ---------------- 综合值：A/B 是瞬时电流（同一块电量计、不同接口），C 是电荷积分净值
-        int n = 0;
-        for (int i = 0; i < 3; i++) {
-            if (!Double.isNaN(r.mw[i]) && r.mw[i] >= 0) n++;
+        // ---------------- D 短期差分（1.1.3）：同一个计数器，只看最近 60 秒
+        double dMw = Double.NaN;
+        if (s.ccUah > 0 && hCount >= 2) {
+            double[] d = integ(hCc, s.ts, 90000L, 20000L, 1000L);
+            if (d == null) d = integ(hCc, s.ts, 180000L, 30000L, 2000L);
+            if (d != null) {
+                double v = d[1] > 0 ? d[1] : volt;
+                dMw = 3600.0 * d[0] * (v / 1000.0);
+                r.win[D] = d[2];
+                r.src[D] = SRC_INTEG;
+            } else {
+                r.dReason = s.ccUah > 0 ? 1 : 2;
+            }
+        } else {
+            r.dReason = 2;
         }
-        r.count = n;
+        r.mw[D] = Double.isNaN(dMw) ? Double.NaN : dMw;
+
+        // ---------------- 综合值：瞬时与净值分开平均，避免两类量互相拉扯
+        int valid = 0;
+        for (int i = 0; i < N; i++) {
+            if (!Double.isNaN(r.mw[i]) && r.mw[i] >= 0) valid++;
+        }
+        r.count = valid;
+
         double instSum = 0;
         int instN = 0;
         for (int i = 0; i < 2; i++) {
@@ -150,44 +186,73 @@ public final class PowerVerify {
                 instN++;
             }
         }
-        double cVal = r.mw[C];
-        boolean cOk = r.src[C] == SRC_INTEG;
+        double integSum = 0;
+        int integN = 0;
+        for (int i = 2; i < N; i++) {
+            if (r.src[i] == SRC_INTEG) {
+                integSum += r.mw[i];
+                integN++;
+            }
+        }
         if (instN > 0) {
             r.consensus = instSum / instN;
-        } else if (cOk) {
-            r.consensus = cVal;
-        } else if (n > 0) {
+        } else if (integN > 0) {
+            r.consensus = integSum / integN;
+        } else if (valid > 0) {
             r.consensus = 0;                       // 满电静止：净值就是 0
         } else {
             r.level = NONE;
             return r;
         }
-        int trusted = instN + (cOk ? 1 : 0);
+
+        int trusted = instN + integN;
         if (trusted < 2) {
             r.level = NONE;
             r.confidence = 0;
             return r;
         }
 
+        double lo = Double.MAX_VALUE;
+        double hi = 0;
         int worst = 1;
         for (int i = 0; i < 2; i++) {
             if (r.src[i] != SRC_DIRECT) continue;
             r.dev[i] = devPct(r.mw[i], r.consensus);
             worst = Math.max(worst, r.dev[i]);
+            lo = Math.min(lo, r.mw[i]);
+            hi = Math.max(hi, r.mw[i]);
         }
-        if (cOk) {
-            // 瞬时读数在涓流脉冲下本来就会偏离净值，用量级比对而不是百分比判罚
-            r.dev[C] = devPct(cVal, r.consensus);
-            double lo = Math.min(cVal, r.consensus);
-            double hi = Math.max(cVal, r.consensus);
-            double ratio = lo < 1 ? 99 : hi / lo;
-            int cLevel = ratio <= 1.6 ? 0 : (ratio <= 2.6 ? 25 : 60);
-            worst = Math.max(worst, cLevel);
+        for (int i = 2; i < N; i++) {
+            if (r.src[i] != SRC_INTEG) continue;
+            double v = r.mw[i];
+            r.dev[i] = devPct(v, r.consensus);
+            double mn = Math.min(v, r.consensus);
+            double mx = Math.max(v, r.consensus);
+            double ratio = mn < 1 ? 99 : mx / mn;
+            int lv = ratio <= 1.6 ? 0 : (ratio <= 2.6 ? 25 : 60);
+            worst = Math.max(worst, lv);
+            lo = Math.min(lo, v);
+            hi = Math.max(hi, v);
         }
+        r.spread = hi >= lo ? hi - lo : 0;
+
         r.pair[0] = pairPct(r.mw[A], r.mw[B]);
         r.pair[1] = pairPct(r.mw[A], r.mw[C]);
-        r.pair[2] = pairPct(r.mw[B], r.mw[C]);
-        r.confidence = Math.max(0, Math.min(100, 100 - worst));
+        r.pair[2] = pairPct(r.mw[A], r.mw[D]);
+        r.pair[3] = pairPct(r.mw[B], r.mw[C]);
+        r.pair[4] = pairPct(r.mw[B], r.mw[D]);
+        r.pair[5] = pairPct(r.mw[C], r.mw[D]);
+
+        // 抖动过大同样扣分：均值对得上但读数来回跳，说明这一路的物理量不可靠
+        double jitter = 0;
+        for (int i = 0; i < 2; i++) {
+            if (r.sigma[i] > 0 && r.consensus > 20) {
+                jitter = Math.max(jitter, r.sigma[i] / r.consensus * 100.0);
+            }
+        }
+        int jitterPenalty = jitter >= 40 ? 20 : (jitter >= 20 ? 8 : 0);
+
+        r.confidence = Math.max(0, Math.min(100, 100 - worst - jitterPenalty));
         r.level = worst <= 15 ? OK : (worst <= 35 ? WARN : BAD);
         return r;
     }
@@ -299,6 +364,24 @@ public final class PowerVerify {
             c++;
         }
         return c == 0 ? 0 : sum / c;
+    }
+
+    /** 近 n 帧有符号电流的标准差（µA），用来量化这一路的抖动 */
+    private static double sigma(int[] a, int n) {
+        double sum = 0;
+        double sq = 0;
+        int c = 0;
+        for (int k = 0; k < hCount && c < n; k++) {
+            int i = (hHead - k + HIST * 2) % HIST;
+            if (a[i] == 0) continue;
+            sum += a[i];
+            sq += (double) a[i] * a[i];
+            c++;
+        }
+        if (c < 3) return 0;
+        double mean = sum / c;
+        double var = sq / c - mean * mean;
+        return var <= 0 ? 0 : Math.sqrt(var);
     }
 
     private static double median(double[] v, int n) {

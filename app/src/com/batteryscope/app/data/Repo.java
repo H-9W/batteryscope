@@ -49,9 +49,38 @@ public class Repo {
         public double tempMax;
         public double tempMin;
         public boolean done;
+        /** 电源类型（BatteryManager.EXTRA_PLUGGED：1 充电器 / 2 USB / 4 无线 / 8 底座），0 未知 */
+        public int plug;
+        /** 会话窗口内的平均电压（mV），0 表示没记录 */
+        public double voltAvg;
 
         public long durMs() {
             return end > start ? end - start : 0;
+        }
+
+        /** 这一段平均功率折算的每小时充入百分比；算不出返回 -1 */
+        public double pctPerHour() {
+            if (mah <= 0 || durMs() <= 0) return -1;
+            double pctGain = pctEnd - pctStart;
+            if (pctGain > 0) return pctGain / (durMs() / 3600000.0);
+            // 没跨过整数格时退回"充入量 ÷ 40mAh 一格"
+            return (mah / 40.0) / (durMs() / 3600000.0);
+        }
+
+        /** 电源类型的中文标签 */
+        public String plugLabel() {
+            switch (plug) {
+                case 1:
+                    return "充电器";
+                case 2:
+                    return "USB";
+                case 4:
+                    return "无线";
+                case 8:
+                    return "底座";
+                default:
+                    return "未记录";
+            }
         }
     }
 
@@ -396,6 +425,24 @@ public class Repo {
         return out;
     }
 
+    /** 单个 UID 的逐日损耗（1.1.3，排行详情页用），index 0 是窗口最早一天 */
+    public double[] appDaily(int uid, int days) {
+        double[] out = new double[Math.max(1, days)];
+        LocalDate from = LocalDate.now().minusDays(days - 1);
+        SQLiteDatabase db = helper.getReadableDatabase();
+        Cursor c = db.rawQuery("SELECT day, mah FROM drain_daily WHERE uid=? AND day>=?",
+                new String[]{String.valueOf(uid), from.toString()});
+        while (c.moveToNext()) {
+            try {
+                int idx = (int) (LocalDate.parse(c.getString(0)).toEpochDay() - from.toEpochDay());
+                if (idx >= 0 && idx < out.length) out[idx] = c.getDouble(1);
+            } catch (Throwable ignored) {
+            }
+        }
+        c.close();
+        return out;
+    }
+
     public Map<String, Double> compTotals(int days) {
         Map<String, Double> m = new LinkedHashMap<>();
         String from = LocalDate.now().minusDays(days - 1).toString();
@@ -446,7 +493,7 @@ public class Repo {
     // ------------------------------------------------------------ 充电会话
 
     private static final String CHARGE_COLS = "id,start_ts,end_ts,pct_start,pct_end,mah," +
-            " peak_mw,avg_mw,temp_max,temp_min,done";
+            " peak_mw,avg_mw,temp_max,temp_min,done,plug,volt_avg";
 
     /**
      * 历史脏峰值的判定门槛：绝对 30 W 起步，且要达到该次平均功率的 3 倍以上。
@@ -474,6 +521,8 @@ public class Repo {
         r.tempMax = c.getDouble(8);
         r.tempMin = c.getDouble(9);
         r.done = c.getInt(10) == 1;
+        r.plug = c.getInt(11);
+        r.voltAvg = c.getDouble(12);
         return r;
     }
 
@@ -488,7 +537,7 @@ public class Repo {
         return r;
     }
 
-    public long chargeBegin(long ts, double pct, double temp) {
+    public long chargeBegin(long ts, double pct, double temp, int plug) {
         SQLiteDatabase db = helper.getWritableDatabase();
         ContentValues v = new ContentValues();
         v.put("start_ts", ts);
@@ -501,11 +550,14 @@ public class Repo {
         v.put("temp_max", temp);
         v.put("temp_min", temp);
         v.put("done", 0);
+        v.put("plug", plug);
+        v.put("volt_avg", 0);
         return db.insert("charge", null, v);
     }
 
     public void chargeUpdate(long id, long endTs, double pctEnd, double mah,
-                             double peakMw, double avgMw, double tempMax, double tempMin, boolean done) {
+                             double peakMw, double avgMw, double tempMax, double tempMin,
+                             double voltAvg, boolean done) {
         if (id <= 0) return;
         SQLiteDatabase db = helper.getWritableDatabase();
         ContentValues v = new ContentValues();
@@ -516,6 +568,7 @@ public class Repo {
         v.put("avg_mw", avgMw);
         v.put("temp_max", tempMax);
         v.put("temp_min", tempMin);
+        if (voltAvg > 0) v.put("volt_avg", voltAvg);
         v.put("done", done ? 1 : 0);
         db.update("charge", v, "id=?", new String[]{String.valueOf(id)});
     }

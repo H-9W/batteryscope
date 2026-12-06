@@ -27,7 +27,7 @@ public class DashboardPage extends Page {
     private RingGauge ring;
     private TextView tvState, tvRemain;
     private TextView tvPower, tvVolt, tvTemp, tvCur;
-    private TextView tvMah, tvPct, tvRate, emptyHint;
+    private TextView tvMah, tvPct, tvRate, emptyHint, tvCompare;
     private TextView tvScrn, tvIdle, tvCpu;
     private BarChart mini;
     private LinearLayout rankBox;
@@ -36,9 +36,11 @@ public class DashboardPage extends Page {
     // 多核验证卡
     private GlassCard verifyCard;
     private TextView verifyStatus, verifyConsensus, verifyConfidence, verifyPairs, verifyNote;
-    private final TextView[] verifyValue = new TextView[3];
-    private final TextView[] verifyDev = new TextView[3];
-    private final TextView[] verifyTag = new TextView[3];
+    private final TextView[] verifyValue = new TextView[PowerVerify.N];
+    private final TextView[] verifyDev = new TextView[PowerVerify.N];
+    private final TextView[] verifyTag = new TextView[PowerVerify.N];
+    private long lastVerifyAt = 0;
+    private PowerVerify.Result lastVerify;
 
     private long lastAgg = 0;
     private int lastLevel = -1;
@@ -129,6 +131,20 @@ public class DashboardPage extends Page {
         tvCpu = compCell(comp, "处理器");
         tvIdle = compCell(comp, "待机");
         today.addView(comp);
+
+        // 1.1.3：和昨天比一比，否则"今天 0.00 mAh"看不出是省电还是没数据
+        tvCompare = Ui.tv(ctx, "较昨日 --", 11, Ui.REG, C.text3);
+        LinearLayout.LayoutParams cmpLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cmpLp.topMargin = Ui.dp(9);
+        today.addView(tvCompare, cmpLp);
+
+        today.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                lossDetail();
+            }
+        });
         add(today, 0);
 
         // ---------------- 耗电排行预览
@@ -200,7 +216,7 @@ public class DashboardPage extends Page {
 
     // ------------------------------------------------------------- 多核验证
 
-    private static final String[] VERIFY_NAMES = {"A 框架服务", "B 系统节点", "C 电荷积分"};
+    private static final String[] VERIFY_NAMES = {"A 框架服务", "B 系统节点", "C 电荷积分", "D 短窗差分"};
 
     private void buildVerifyCard() {
         verifyCard = card(26, 16);
@@ -226,8 +242,8 @@ public class DashboardPage extends Page {
         cr.addView(verifyConfidence);
         verifyCard.addView(cr);
 
-        int[] colors = {C.accent, C.accentAlt, C.green};
-        for (int i = 0; i < 3; i++) {
+        int[] colors = {C.accent, C.accentAlt, C.green, C.mix(C.orange, C.accent, 0.3f)};
+        for (int i = 0; i < PowerVerify.N; i++) {
             LinearLayout r = Ui.row(ctx);
             r.setPadding(0, Ui.dp(8), 0, 0);
             View dot = new View(ctx);
@@ -262,11 +278,24 @@ public class DashboardPage extends Page {
         plp.topMargin = Ui.dp(10);
         verifyCard.addView(verifyPairs, plp);
 
-        verifyNote = Ui.tv(ctx, "三路独立读数取中位数；偏差越小，当前功率越可信", 10.5f, Ui.REG, C.text3);
+        verifyNote = Ui.tv(ctx, "四路独立读数分别求综合值；偏差越小，当前功率越可信", 10.5f, Ui.REG, C.text3);
         LinearLayout.LayoutParams nlp2 = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         nlp2.topMargin = Ui.dp(4);
         verifyCard.addView(verifyNote, nlp2);
+
+        TextView more = Ui.tv(ctx, "查看交叉矩阵 ›", 11, Ui.SEMI, C.accent);
+        more.setGravity(Gravity.END);
+        LinearLayout.LayoutParams mlp2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp2.topMargin = Ui.dp(8);
+        verifyCard.addView(more, mlp2);
+        verifyCard.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                verifyDetail();
+            }
+        });
 
         add(verifyCard, 10);
     }
@@ -279,8 +308,10 @@ public class DashboardPage extends Page {
         if (!on) return;
 
         PowerVerify.Result r = PowerVerify.verify(s);
+        lastVerify = r;
+        lastVerifyAt = System.currentTimeMillis();
         int trusted = 0;
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < PowerVerify.N; i++) {
             if (r.src[i] == PowerVerify.SRC_DIRECT || r.src[i] == PowerVerify.SRC_INTEG) trusted++;
         }
         int color;
@@ -295,7 +326,7 @@ public class DashboardPage extends Page {
             switch (r.level) {
                 case PowerVerify.OK:
                     color = C.green;
-                    label = trusted >= 3 ? "三路稳定" : "双源一致";
+                    label = trusted >= 4 ? "四路稳定" : (trusted == 3 ? "三路一致" : "双源一致");
                     break;
                 case PowerVerify.WARN:
                     color = C.orange;
@@ -320,19 +351,19 @@ public class DashboardPage extends Page {
             verifyConfidence.setText("一致性 " + r.confidence + "%");
             verifyConfidence.setTextColor(r.level == PowerVerify.BAD ? C.orange : C.text3);
         } else {
-            verifyConfidence.setText("有效源 " + trusted + " / 3");
+            verifyConfidence.setText("有效源 " + trusted + " / " + PowerVerify.N);
             verifyConfidence.setTextColor(C.text3);
         }
 
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < PowerVerify.N; i++) {
             switch (r.src[i]) {
                 case PowerVerify.SRC_DIRECT:
                     verifyTag[i].setText("直读");
                     break;
                 case PowerVerify.SRC_INTEG:
-                    verifyTag[i].setText(i == 2
-                            ? (r.windowSec > 0 ? "净值" + r.windowSec + "s" : "净值")
-                            : "积分");
+                    verifyTag[i].setText(i == PowerVerify.A ? "积分"
+                            : (r.win[i] > 0 ? (r.win[i] >= 60
+                            ? Math.round(r.win[i] / 60f) + "分窗" : Math.round(r.win[i]) + "s窗") : "积分"));
                     break;
                 case PowerVerify.SRC_IDLE:
                     verifyTag[i].setText("静止");
@@ -352,9 +383,9 @@ public class DashboardPage extends Page {
                     verifyDev[i].setTextColor(C.text3);
                 } else {
                     verifyDev[i].setText(d >= 0 ? "Δ" + d + "%" : "--");
-                    // C 路是净值，和瞬时值不按同一把尺判罚，阈值放宽
-                    int g = i == 2 ? 60 : 15;
-                    int o = i == 2 ? 110 : 35;
+                    // C/D 是净值，和瞬时值不按同一把尺判罚，阈值放宽
+                    int g = i >= 2 ? 60 : 15;
+                    int o = i >= 2 ? 110 : 35;
                     verifyDev[i].setTextColor(d < 0 ? C.text3
                             : (d <= g ? C.green : (d <= o ? C.orange : C.red)));
                 }
@@ -362,11 +393,14 @@ public class DashboardPage extends Page {
                 verifyValue[i].setText("--");
                 verifyValue[i].setTextColor(C.text3);
                 String why;
-                if (i == 1) {
+                if (i == PowerVerify.B) {
                     why = Shell.mode() == Shell.Mode.ROOT ? "无读数" : "需 Root";
-                } else if (i == 2) {
+                } else if (i == PowerVerify.C) {
                     why = r.cReason == 3 ? (Shell.mode() == Shell.Mode.ROOT ? "累积中" : "需 Root")
-                            : (r.cReason == 2 ? "累积中" : "累积中");
+                            : "累积中";
+                } else if (i == PowerVerify.D) {
+                    why = r.dReason == 2 ? (Shell.mode() == Shell.Mode.ROOT ? "累积中" : "需 Root")
+                            : "累积中";
                 } else {
                     why = "累积中";
                 }
@@ -376,21 +410,141 @@ public class DashboardPage extends Page {
         }
 
         verifyPairs.setText("A↔B " + pairText(r.pair[0])
-                + "   ·   A↔C " + pairText(r.pair[1])
-                + "   ·   B↔C " + pairText(r.pair[2]));
+                + "  ·  A↔C " + pairText(r.pair[1])
+                + "  ·  A↔D " + pairText(r.pair[2])
+                + "\nB↔C " + pairText(r.pair[3])
+                + "  ·  B↔D " + pairText(r.pair[4])
+                + "  ·  C↔D " + pairText(r.pair[5]));
         String note;
         if (trusted >= 2) {
-            note = "A/B 为瞬时电流（30 秒均值），C 为电荷积分净值"
-                    + (r.windowSec > 0 ? "（最近 " + r.windowSec + " 秒）" : "")
-                    + "；插 USB 涓流时瞬时值会高于净值，属正常现象";
+            note = "A/B 为瞬时电流（45 秒均值），C 为长窗净值"
+                    + (r.win[PowerVerify.C] > 0 ? "（" + Math.round(r.win[PowerVerify.C]) + " 秒）" : "")
+                    + "，D 为短窗差分"
+                    + (r.win[PowerVerify.D] > 0 ? "（" + Math.round(r.win[PowerVerify.D]) + " 秒）" : "")
+                    + "；插 USB 涓流时瞬时值高于净值属正常";
         } else if (trusted == 1) {
-            note = "正在累积样本：A 路积分与 C 路回归需要 20~60 秒窗口，随后自动三路比对";
+            note = "正在累积样本：A 路积分与 C/D 路回归需要 20~90 秒窗口，随后自动开始交叉比对";
         } else if (r.count > 0) {
             note = "满电静止：电荷计数器无变化，0 mW 为真实读数";
         } else {
             note = "等待首帧读数；B 路需要 Root，A 路需要框架电流或电荷计数器";
         }
         verifyNote.setText(note);
+    }
+
+    /** 交叉矩阵二级页面：四路数值、窗口、抖动与 6 组两两偏差一次摊开 */
+    private void verifyDetail() {
+        final PowerVerify.Result r = lastVerify;
+        host.openSheet(new Sheet(host, "多核验证", "四路独立通道 · 两两交叉比对")
+                .body(new Sheet.Body() {
+                    @Override
+                    public void build(Sheet s) {
+                        if (r == null) {
+                            s.add(s.text("还没有读数，回到概览页等一两秒再打开。", 12, C.text3), 14);
+                            return;
+                        }
+                        GlassCard hero = s.card(28, 18);
+                        hero.strong(true);
+                        hero.addView(Ui.tv(ctx, "电池侧功率（综合值）", 12, Ui.REG, C.text3));
+                        LinearLayout vv = Ui.row(ctx);
+                        vv.addView(Ui.value(ctx, r.count > 0 ? Fmt.power(r.consensus / 1000.0) : "--", 30),
+                                Ui.lpw(1));
+                        vv.addView(s.pill("一致性 " + r.confidence + "%",
+                                r.level == PowerVerify.BAD ? C.orange
+                                        : (r.level == PowerVerify.OK ? C.green : C.text3)));
+                        hero.addView(vv);
+                        TextView sub = s.text("有效源 " + r.count + " / " + PowerVerify.N
+                                + " · 最大跨度 " + Fmt.power(r.spread / 1000.0), 11.5f, C.text3);
+                        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        slp.topMargin = Ui.dp(3);
+                        hero.addView(sub, slp);
+                        s.add(hero, 2);
+
+                        s.section("四路读数", "窗口 · 抖动 · 偏差");
+                        GlassCard list = s.card(24, 16);
+                        for (int i = 0; i < PowerVerify.N; i++) {
+                            if (i > 0) list.addView(s.divider());
+                            LinearLayout row = Ui.row(ctx);
+                            row.setPadding(0, Ui.dp(8), 0, Ui.dp(8));
+                            View dot = new View(ctx);
+                            dot.setBackground(Shapes.round(i == 0 ? C.accent
+                                    : (i == 1 ? C.accentAlt : (i == 2 ? C.green : C.orange)), 4));
+                            row.addView(dot, new LinearLayout.LayoutParams(Ui.dp(8), Ui.dp(8)));
+                            LinearLayout mid = Ui.column(ctx);
+                            mid.setPadding(Ui.dp(9), 0, 0, 0);
+                            mid.addView(Ui.tv(ctx, VERIFY_NAMES[i], 12.5f, Ui.SEMI, C.text));
+                            String detail;
+                            if (srcName(r.src[i]).length() > 0) {
+                                detail = srcName(r.src[i]);
+                                if (r.win[i] > 0) detail += " · " + Math.round(r.win[i]) + "s 窗口";
+                                if (r.sigma[i] > 0) detail += " · 抖动 ±" + Fmt.power(r.sigma[i] / 1000.0);
+                            } else {
+                                detail = i == PowerVerify.B && Shell.mode() != Shell.Mode.ROOT
+                                        ? "需要 Root 或 Shizuku" : "累积中";
+                            }
+                            mid.addView(Ui.tv(ctx, detail, 10.5f, Ui.REG, C.text3));
+                            row.addView(mid, Ui.lpw(1));
+                            TextView val = Ui.tv(ctx, Double.isNaN(r.mw[i]) ? "--"
+                                    : Fmt.power(r.mw[i] / 1000.0), 12.5f, Ui.SEMI,
+                                    Double.isNaN(r.mw[i]) ? C.text3 : C.text);
+                            val.setGravity(Gravity.END);
+                            row.addView(val);
+                            list.addView(row);
+                        }
+                        s.add(list, 8);
+
+                        s.section("两两偏差", "越小越可信");
+                        GlassCard pairs = s.card(24, 16);
+                        pairRow(pairs, "A 框架 ↔ B 节点", r.pair[0]);
+                        pairRow(pairs, "A 框架 ↔ C 长窗", r.pair[1]);
+                        pairRow(pairs, "A 框架 ↔ D 短窗", r.pair[2]);
+                        pairRow(pairs, "B 节点 ↔ C 长窗", r.pair[3]);
+                        pairRow(pairs, "B 节点 ↔ D 短窗", r.pair[4]);
+                        pairRow(pairs, "C 长窗 ↔ D 短窗", r.pair[5]);
+                        s.add(pairs, 8);
+
+                        TextView note = s.text("瞬时（A/B）与净值（C/D）不是同一个物理量："
+                                + "前者是「此刻流过的电流」，后者是「这段时间累计搬进去多少电荷」。"
+                                + "充电末期是脉冲式涓流，瞬时值会明显高于净值，所以两类之间只看量级。"
+                                + "C 与 D 用同一份计数器、不同窗口，两者不一致说明电荷曲线不平滑。",
+                                11.5f, C.text3);
+                        s.add(note, 12);
+
+                        s.primaryAction("刷新一次", new Runnable() {
+                            @Override
+                            public void run() {
+                                refreshLive(true);
+                                s.close();
+                            }
+                        });
+                    }
+                }));
+    }
+
+    private String srcName(int src) {
+        switch (src) {
+            case PowerVerify.SRC_DIRECT:
+                return "直读";
+            case PowerVerify.SRC_INTEG:
+                return "积分";
+            case PowerVerify.SRC_IDLE:
+                return "静止";
+            default:
+                return "";
+        }
+    }
+
+    private void pairRow(LinearLayout box, String name, int pct) {
+        LinearLayout r = Ui.row(host);
+        r.setPadding(0, Ui.dp(6), 0, Ui.dp(6));
+        r.addView(Ui.tv(host, name, 12, Ui.REG, C.text2));
+        r.addView(new View(host), Ui.lpw(1));
+        int color = pct < 0 ? C.text3 : (pct <= 15 ? C.green : (pct <= 35 ? C.orange : C.red));
+        TextView v = Ui.tv(host, pct < 0 ? "--" : "Δ" + pct + "%", 12.5f, Ui.SEMI, color);
+        v.setGravity(Gravity.END);
+        r.addView(v);
+        box.addView(r);
     }
 
     private String pairText(int pct) {
@@ -551,8 +705,131 @@ public class DashboardPage extends Page {
         tvCpu.setText(cellText(comps, "cpu"));
         tvIdle.setText(cellText(comps, "idle"));
 
+        // 与昨天同一时段对比：拿昨天的日汇总做基准，比"环比昨天整天"更接近体感
+        Repo.DayBar y = repo.dayBar(LocalDate.now().minusDays(1));
+        if (tvCompare != null) {
+            if (today.mah <= 0.01 && y.mah <= 0.01) {
+                tvCompare.setText("较昨日 --（两天都没有放电记录）");
+                tvCompare.setTextColor(C.text3);
+            } else if (y.mah <= 0.01) {
+                tvCompare.setText("昨日无放电记录，暂无可比基准");
+                tvCompare.setTextColor(C.text3);
+            } else {
+                double delta = (today.mah - y.mah) / y.mah * 100.0;
+                String sign = delta > 0 ? "+" : "";
+                tvCompare.setText("较昨日 " + sign + Math.round(delta) + "%"
+                        + "（昨日 " + Fmt.mah(y.mah) + "）");
+                tvCompare.setTextColor(Math.abs(delta) < 5 ? C.text3
+                        : (delta > 0 ? C.orange : C.green));
+            }
+        }
+
         buildRankPreview();
         buildSource();
+    }
+
+    /** 今日损耗明细（二级页面）：24 小时柱、组件占比、与昨天/近 7 天对比 */
+    private void lossDetail() {
+        final Repo.DayBar today = repo.dayBar(LocalDate.now());
+        final Repo.DayBar y = repo.dayBar(LocalDate.now().minusDays(1));
+        final List<Repo.DayBar> bars = repo.bars(7);
+        final Map<String, Double> comps = repo.compTotals(1);
+        host.openSheet(new Sheet(host, "今日损耗", LocalDate.now().toString().substring(5)
+                + " · 点按可在二级页面看清每一小时").body(new Sheet.Body() {
+            @Override
+            public void build(Sheet s) {
+                GlassCard hero = s.card(28, 18);
+                hero.strong(true);
+                hero.addView(Ui.tv(ctx, "今日累计", 12, Ui.REG, C.text3));
+                hero.addView(Ui.value(ctx, Fmt.mah(today.mah), 30));
+                TextView pct = s.text("≈ " + Fmt.pct(today.mah / 40.0) + " 电量 · 采样 "
+                        + today.samples + " 次", 11.5f, C.text3);
+                LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                plp.topMargin = Ui.dp(3);
+                hero.addView(pct, plp);
+                s.add(hero, 2);
+
+                s.section("逐小时", "0–23 时");
+                GlassCard chartCard = s.card(26, 16);
+                BarChart chart = new BarChart(ctx);
+                float[] hv = new float[24];
+                String[] hl = new String[24];
+                for (int i = 0; i < 24; i++) {
+                    hv[i] = (float) today.hours[i];
+                    hl[i] = (i % 3 == 0) ? String.valueOf(i) : "";
+                }
+                chart.setData(hv, hl, -1, C.accent);
+                chartCard.addView(chart, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(170)));
+                int peakHour = 0;
+                for (int i = 1; i < 24; i++) {
+                    if (today.hours[i] > today.hours[peakHour]) peakHour = i;
+                }
+                TextView peak = s.text(today.mah > 0
+                        ? "峰值时段 " + peakHour + ":00–" + (peakHour + 1 > 23 ? 24 : peakHour + 1)
+                        + ":00 · " + Fmt.mah(today.hours[peakHour])
+                        : "今天还没有产生放电记录", 11.5f, C.text3);
+                LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                klp.topMargin = Ui.dp(8);
+                chartCard.addView(peak, klp);
+                s.add(chartCard, 8);
+
+                s.section("对比", null);
+                GlassCard cmp = s.card(24, 16);
+                cmp.addView(s.infoRow("昨日", Fmt.mah(y.mah)));
+                double d7 = 0;
+                for (Repo.DayBar b : bars) d7 += b.mah;
+                cmp.addView(s.infoRow("近 7 天日均", Fmt.mah(d7 / Math.max(1, bars.size()))));
+                cmp.addView(s.infoRow("今日速率", String.format(java.util.Locale.US, "%.1f %%/h",
+                        today.mah / 40.0 / Math.max(0.2,
+                                (System.currentTimeMillis() - (today.start + 60_000L)) / 3600000.0))));
+                cmp.addView(s.infoRow("起止电量", Fmt.pct(today.pctStart) + " → " + Fmt.pct(today.pctEnd)));
+                s.add(cmp, 8);
+
+                s.section("组件占比", "今日");
+                GlassCard comp = s.card(24, 16);
+                if (comps.isEmpty()) {
+                    comp.addView(s.text("尚未读取系统 batterystats（需要 Root 或 Shizuku）。"
+                            + "未激活时只统计总量与实时功耗。", 11.5f, C.text3));
+                } else {
+                    for (Map.Entry<String, Double> e : comps.entrySet()) {
+                        comp.addView(s.infoRow(compLabel(e.getKey()), Fmt.mah(e.getValue())));
+                    }
+                }
+                s.add(comp, 8);
+
+                TextView note = s.text("损耗取电荷计数器差值的绝对值，充电时段不累计；"
+                        + "设备长期插着电源时今日损耗会一直是 0，这是正常的。", 11.5f, C.text3);
+                s.add(note, 12);
+            }
+        }));
+    }
+
+    private static String compLabel(String key) {
+        if (key == null) return "";
+        switch (key) {
+            case "scrn":
+                return "屏幕";
+            case "cpu":
+                return "处理器";
+            case "idle":
+                return "待机";
+            case "wifi":
+                return "Wi-Fi";
+            case "cell":
+                return "移动数据";
+            case "audio":
+                return "音频";
+            case "camera":
+                return "相机";
+            case "other":
+            case "rest":
+                return "其他";
+            default:
+                return "其他";
+        }
     }
 
     private String cellText(Map<String, Double> comps, String key) {

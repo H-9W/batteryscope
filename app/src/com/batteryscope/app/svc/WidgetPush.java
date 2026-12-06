@@ -79,6 +79,7 @@ public final class WidgetPush {
         RemoteViews rv = new RemoteViews(c.getPackageName(), R.layout.widget);
         int level = s == null ? 0 : (int) Math.round(s.levelPct());
         boolean charging = s != null && s.charging;
+        boolean plugged = s != null && s.plugged;
 
         rv.setImageViewBitmap(R.id.w_ring, ring(c, level, charging, dark));
         rv.setInt(R.id.w_root, "setBackgroundResource",
@@ -87,17 +88,36 @@ public final class WidgetPush {
         int cTitle = dark ? 0xFFF3F5FA : 0xFF0F1115;
         int cSub = dark ? 0xFFA9AFC0 : 0xFF5C6270;
         int cFoot = dark ? 0xFF737A8A : 0xFF8A909C;
+        int cGreen = dark ? 0xFF2BD9B0 : 0xFF11BE9A;
+        int cBlue = dark ? 0xFF5B8CFF : 0xFF2B62FF;
+        int cDim = dark ? 0xFF737A8A : 0xFF8A909C;
 
-        String title, sub, foot;
+        String title, pill, sub, foot;
+        int pillColor, pillRes;
         if (s == null) {
-            title = "暂无数据";
+            title = "--";
+            pill = "待启动";
+            pillColor = cDim;
+            pillRes = dark ? R.drawable.widget_pill_dim_dark : R.drawable.widget_pill_dim;
             sub = "打开应用后开始采集";
             foot = "电量 · 功率 · 温度";
         } else {
-            title = charging ? (level >= 100 ? "已充满" : "充电中")
-                    : (s.plugged ? "已接入电源" : "放电中");
-            sub = String.format(Locale.US, "%s · %.1f℃",
-                    com.batteryscope.app.Fmt.power(Math.abs(s.watt())), s.tempTenth / 10.0);
+            title = level + "%";
+            if (charging) {
+                pill = level >= 100 ? "已充满" : "充电中";
+                pillColor = cGreen;
+                pillRes = dark ? R.drawable.widget_pill_green_dark : R.drawable.widget_pill_green;
+            } else if (plugged) {
+                pill = "已接入";
+                pillColor = cBlue;
+                pillRes = dark ? R.drawable.widget_pill_blue_dark : R.drawable.widget_pill_blue;
+            } else {
+                pill = "放电中";
+                pillColor = cBlue;
+                pillRes = dark ? R.drawable.widget_pill_blue_dark : R.drawable.widget_pill_blue;
+            }
+            sub = com.batteryscope.app.Fmt.power(Math.abs(s.watt()))
+                    + " · " + String.format(Locale.US, "%.1f℃", s.tempTenth / 10.0);
             double today = 0;
             try {
                 today = Repo.get(c).dayBar(LocalDate.now()).mah;
@@ -121,11 +141,14 @@ public final class WidgetPush {
         }
 
         rv.setTextViewText(R.id.w_title, title);
+        rv.setTextViewText(R.id.w_pill, pill);
         rv.setTextViewText(R.id.w_sub, sub);
         rv.setTextViewText(R.id.w_foot, foot);
         rv.setTextColor(R.id.w_title, cTitle);
         rv.setTextColor(R.id.w_sub, cSub);
         rv.setTextColor(R.id.w_foot, cFoot);
+        rv.setTextColor(R.id.w_pill, pillColor);
+        rv.setInt(R.id.w_pill, "setBackgroundResource", pillRes);
 
         Intent i = new Intent(c, MainActivity.class);
         i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);

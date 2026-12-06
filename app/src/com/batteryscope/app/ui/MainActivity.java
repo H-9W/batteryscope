@@ -3,8 +3,10 @@ package com.batteryscope.app.ui;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -23,12 +25,14 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RemoteViews;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import com.batteryscope.app.App;
 import com.batteryscope.app.C;
 import com.batteryscope.app.Prefs;
 import com.batteryscope.app.Ui;
+import com.batteryscope.app.Version;
 import com.batteryscope.app.core.Shell;
 import com.batteryscope.app.core.RootManager;
 import com.batteryscope.app.core.ShizukuBridge;
@@ -49,6 +53,7 @@ public class MainActivity extends Activity {
     private FrameLayout content;
     private NavBar nav;
     private BackdropView bg;
+    private StatusScrim scrim;
     private final Page[] pages = new Page[4];
     private int cur = 0;
     private int topInset = 0, navInset = 0;
@@ -57,8 +62,11 @@ public class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
 
     private int themeGen = 0;
-    private ImageView veil;
+    private RevealView veil;
     private Bitmap veilShot;
+    private float veilX = -1f, veilY = -1f;
+    /** 当前打开的二级页面（同一时刻最多一个） */
+    private Sheet sheet;
 
     private final Runnable ticker = new Runnable() {
         @Override
@@ -120,6 +128,13 @@ public class MainActivity extends Activity {
         root.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        // 状态栏色带：主页内容整屏滚动，上滑时别让卡片文字和系统时间叠在一起
+        scrim = new StatusScrim(this);
+        FrameLayout.LayoutParams slp0 = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0);
+        slp0.gravity = android.view.Gravity.TOP;
+        root.addView(scrim, slp0);
+
         nav = new NavBar(this);
         FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(58));
@@ -174,6 +189,12 @@ public class MainActivity extends Activity {
         nav.setLayoutParams(nlp);
         final int top = topInset;
         final int bottom = navInset;
+        if (scrim != null) {
+            FrameLayout.LayoutParams slp = (FrameLayout.LayoutParams) scrim.getLayoutParams();
+            slp.height = top;
+            scrim.setLayoutParams(slp);
+            scrim.setVisibility(top > 0 ? View.VISIBLE : View.GONE);
+        }
         root.post(new Runnable() {
             @Override
             public void run() {
@@ -384,6 +405,19 @@ public class MainActivity extends Activity {
      *   帧 3：重建视图树（这帧再慢也被蒙层盖住），下一帧才开始 300ms 交叉淡出
      */
     public void applyThemeMode(final int mode) {
+        applyThemeMode(mode, -1f, -1f);
+    }
+
+    /**
+     * 换肤（1.0.3 重写；1.1.3 换成圆形揭示）。
+     *
+     * 旧版在点击那一帧里同时做：整树快照 + 重建整棵视图树 + 叠蒙层淡出，三件事压在同一帧，
+     * 必然掉帧。现在拆成三帧流水线，每帧只干一件事，且重建那一帧被静态蒙层完全遮住：
+     *   帧 1：只拍快照（1/3 分辨率 RGB_565），旧界面原样显示，用户感觉不到
+     *   帧 2：换配色
+     *   帧 3：重建视图树（这帧再慢也被蒙层盖住），下一帧从点击位置开始圆形揭示
+     */
+    public void applyThemeMode(final int mode, final float tapX, final float tapY) {
         if (Prefs.themeMode() == mode) {
             C.applyTheme(mode);
             return;
@@ -391,6 +425,10 @@ public class MainActivity extends Activity {
         final int keep = cur;
         final int keepScroll = pages[cur] != null ? pages[cur].getScrollY() : 0;
         final int gen = ++themeGen;
+        // 二级页面用的是换肤前的快照，颜色对不上，直接收起
+        if (sheet != null) sheet.closeNow();
+        veilX = tapX > 0 ? tapX : -1f;
+        veilY = tapY > 0 ? tapY : -1f;
 
         postFrame(new Runnable() {
             @Override
@@ -405,12 +443,12 @@ public class MainActivity extends Activity {
                     public void run() {
                         if (gen != themeGen) return;
                         rebuildUi(keep, keepScroll);
-                        // 等重建这一帧真正画出来，再开始淡出，避免"新旧同屏"
+                        // 等重建这一帧真正画出来，再开始揭示，避免"新旧同屏"
                         postFrame(new Runnable() {
                             @Override
                             public void run() {
                                 if (gen != themeGen) return;
-                                fadeVeil();
+                                revealVeil();
                             }
                         });
                     }
@@ -453,18 +491,12 @@ public class MainActivity extends Activity {
         main.postDelayed(ticker, 900);
     }
 
-    // ------------------------------------------------------------- 换肤蒙层
+    // ------------------------------------------------------------- 换肤揭示层
 
     private void attachVeil(Bitmap shot) {
         purgeVeils();
-        ImageView v = new ImageView(this);
-        v.setScaleType(ImageView.ScaleType.FIT_XY);
-        v.setImageBitmap(shot);
+        RevealView v = new RevealView(this);
         v.setTag("theme-veil");
-        v.setClickable(false);
-        v.setFocusable(false);
-        // 静态位图 + 硬件层：淡出只是贴图透明度变化，不参与重绘
-        v.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         if (windowRoot != null) {
             windowRoot.addView(v, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -473,8 +505,8 @@ public class MainActivity extends Activity {
         veilShot = shot;
     }
 
-    private void fadeVeil() {
-        final ImageView v = veil;
+    private void revealVeil() {
+        final RevealView v = veil;
         final Bitmap shot = veilShot;
         veil = null;
         veilShot = null;
@@ -482,15 +514,17 @@ public class MainActivity extends Activity {
             recycle(shot);
             return;
         }
-        v.animate().alpha(0f).setDuration(300)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.1f))
-                .withEndAction(new Runnable() {
-                    @Override
-                    public void run() {
-                        dropVeil(v);
-                        recycle(shot);
-                    }
-                }).start();
+        float w = v.getWidth() > 0 ? v.getWidth() : windowRoot.getWidth();
+        float h = v.getHeight() > 0 ? v.getHeight() : windowRoot.getHeight();
+        final float cx = veilX > 0 ? Math.min(veilX, w) : w * 0.5f;
+        final float cy = veilY > 0 ? Math.min(veilY, h) : h * 0.55f;
+        v.start(shot, cx, cy, new Runnable() {
+            @Override
+            public void run() {
+                dropVeil(v);
+                recycle(shot);
+            }
+        });
         // 兜底：动画被打断（退到后台 / 被新换肤取消）也要移除，否则会挡住整个界面
         main.postDelayed(new Runnable() {
             @Override
@@ -498,16 +532,14 @@ public class MainActivity extends Activity {
                 dropVeil(v);
                 recycle(shot);
             }
-        }, 700);
+        }, 1200);
     }
 
-    private void dropVeil(ImageView v) {
+    private void dropVeil(View v) {
         try {
-            v.animate().cancel();
             if (v.getParent() instanceof ViewGroup) {
                 ((ViewGroup) v.getParent()).removeView(v);
             }
-            v.setImageDrawable(null);
         } catch (Throwable ignored) {
         }
     }
@@ -525,8 +557,8 @@ public class MainActivity extends Activity {
         if (host == null) return;
         for (int i = host.getChildCount() - 1; i >= 0; i--) {
             View v = host.getChildAt(i);
-            if (v instanceof ImageView && "theme-veil".equals(v.getTag())) {
-                dropVeil((ImageView) v);
+            if ("theme-veil".equals(v.getTag())) {
+                dropVeil(v);
             }
         }
     }
@@ -767,52 +799,291 @@ public class MainActivity extends Activity {
         }, "restore").start();
     }
 
+    // ------------------------------------------------------------- 二级页面
+
+    /** 打开二级页面（覆盖在主页与底部导航之上，自带返回） */
+    public void openSheet(Sheet s) {
+        if (s == null) return;
+        if (sheet != null && sheet != s) sheet.closeNow();
+        sheet = s;
+        if (windowRoot != null) {
+            windowRoot.addView(s.layer, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        s.enter();
+    }
+
+    void detachSheet(Sheet s) {
+        try {
+            if (s.layer.getParent() instanceof ViewGroup) {
+                ((ViewGroup) s.layer.getParent()).removeView(s.layer);
+            }
+        } catch (Throwable ignored) {
+        }
+        if (sheet == s) sheet = null;
+    }
+
+    public boolean sheetOpen() {
+        return sheet != null;
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (sheet != null) {
+            sheet.close();
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    /** 打开 GitHub 仓库（设置页的图标入口） */
+    public static final String REPO_URL = "https://github.com/H-9W/batteryscope";
+
+    public void openGitHub() {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(REPO_URL));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable t) {
+            // 没有浏览器就退到应用内的链接页，别让用户点了没反应
+            githubSheet();
+            toast("未找到浏览器，已显示仓库地址");
+        }
+    }
+
+    /** 仓库信息页：链接、版本、说明，点按可复制地址 */
+    public void githubSheet() {
+        openSheet(new Sheet(this, "GitHub 仓库", "源码 · 版本 · 更新日志").body(new Sheet.Body() {
+            @Override
+            public void build(Sheet s) {
+                GlassCard c = s.card(26, 16);
+                LinearLayout top = Ui.row(this_ctx());
+                top.addView(Ui.tv(this_ctx(), "batteryscope", 15, Ui.SEMI, C.text));
+                top.addView(new View(this_ctx()), Ui.lpw(1));
+                top.addView(s.pill("开源", C.green));
+                c.addView(top);
+                TextView url = s.text(REPO_URL, 12.5f, C.accent);
+                LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ulp.topMargin = Ui.dp(8);
+                c.addView(url, ulp);
+                c.addView(s.divider());
+                c.addView(s.infoRow("当前版本", Version.TAG + "（versionCode " + Version.CODE + "）"));
+                c.addView(s.infoRow("包名", "com.batteryscope.app"));
+                c.addView(s.infoRow("构建方式", "纯 Java + aapt2 / javac / d8 / apksigner"));
+                s.add(c, 2);
+
+                TextView note = s.text("仓库包含全部源码、构建脚本与版本记录。"
+                        + "应用内的「版本更新」只列当前版本的增量，完整历史在仓库的 README 与 CHANGELOG 里。",
+                        12, C.text3);
+                s.add(note, 12);
+
+                GlassCard tip = s.card(24, 16);
+                tip.addView(Ui.tv(this_ctx(), "复制仓库地址", 13, Ui.SEMI, C.text));
+                TextView sub = s.text("点下面的按钮把链接复制到剪贴板，粘到浏览器或 GitHub App 里打开。",
+                        11.5f, C.text3);
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                slp.topMargin = Ui.dp(4);
+                tip.addView(sub, slp);
+                s.add(tip, 10);
+
+                s.primaryAction("复制链接", new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                                    getSystemService(Context.CLIPBOARD_SERVICE);
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("GitHub", REPO_URL));
+                            toast("已复制：" + REPO_URL);
+                        } catch (Throwable t) {
+                            toast(REPO_URL);
+                        }
+                    }
+                });
+            }
+        }));
+    }
+
+    private Context this_ctx() {
+        return this;
+    }
+
     // ------------------------------------------------------------- 桌面小组件
 
+    /** 系统是否支持「一键添加到桌面」 */
+    public boolean pinSupported() {
+        try {
+            return Build.VERSION.SDK_INT >= 26
+                    && AppWidgetManager.getInstance(this).isRequestPinAppWidgetSupported();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     public void addWidget() {
-        AppWidgetManager m = AppWidgetManager.getInstance(this);
-        if (Build.VERSION.SDK_INT < 26 || !m.isRequestPinAppWidgetSupported()) {
-            toast("请长按桌面 →「小部件」→ 电量圆环 拖到桌面");
+        final int before = WidgetPush.count(this);
+        if (!pinSupported()) {
+            widgetGuide();
             return;
         }
         ComponentName cn = WidgetPush.component(this);
         try {
-            boolean ok = m.requestPinAppWidget(cn, null, null);
-            toast(ok ? "请在系统弹窗里确认添加" : "请长按桌面 →「小部件」→ 电量圆环 拖到桌面");
+            Intent cbIntent = new Intent(this, com.batteryscope.app.svc.PinReceiver.class);
+            cbIntent.setAction("com.batteryscope.app.PIN_RESULT");
+            PendingIntent cb = PendingIntent.getBroadcast(this, 0, cbIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            boolean ok = AppWidgetManager.getInstance(this).requestPinAppWidget(cn, null, cb);
+            if (!ok) {
+                widgetGuide();
+                return;
+            }
+            toast("已请求添加，请在系统弹窗里点「添加」");
+            // ROM 不弹窗（返回 true 却没反应）时，4 秒后核对一次数量，失败就给分步引导
+            main.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (WidgetPush.count(MainActivity.this) <= before) widgetGuide();
+                }
+            }, 4200);
         } catch (Throwable t) {
-            toast("请长按桌面 →「小部件」→ 电量圆环 拖到桌面");
+            widgetGuide();
         }
     }
 
-    /** 设置页的小组件预览：把 RemoteViews 在本机渲染出来看一眼，确认和桌面一致 */
-    public void previewWidget() {
-        Snap s = null;
-        try {
-            s = App.repo().lastSample();
-        } catch (Throwable ignored) {
-        }
-        RemoteViews rv = WidgetPush.build(this, s);
-        LinearLayout wrap = new LinearLayout(this);
-        wrap.setOrientation(LinearLayout.VERTICAL);
-        int pad = Ui.dp(16);
-        wrap.setPadding(pad, pad, pad, pad);
-        try {
-            View v = rv.apply(this, null);
-            wrap.addView(v, new LinearLayout.LayoutParams(Ui.dp(320), Ui.dp(132)));
-        } catch (Throwable t) {
-            wrap.addView(Ui.tv(this, "预览失败", 13, Ui.REG, C.text2));
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("桌面小组件预览")
-                .setView(wrap)
-                .setNegativeButton("关闭", null)
-                .setPositiveButton("添加到桌面", new android.content.DialogInterface.OnClickListener() {
+    /** 添加失败 / ROM 不弹窗时的分步引导（二级页面，替代原来的一句 toast） */
+    public void widgetGuide() {
+        openSheet(new Sheet(this, "添加小组件", "桌面已有 " + WidgetPush.count(this)
+                + " 个 · 4×2 圆环").body(new Sheet.Body() {
+            @Override
+            public void build(Sheet s) {
+                GlassCard why = s.card(26, 16);
+                why.addView(Ui.tv(this_ctx(), "为什么点了没反应", 14, Ui.SEMI, C.text));
+                TextView t1 = s.text("部分系统（HyperOS / MIUI / ColorOS）会拦截第三方应用的"
+                        + "「一键添加」请求：系统返回成功，但桌面既不弹确认，小部件列表里也找不到本应用。"
+                        + "这不是应用崩溃，重装无效，只能按下面的步骤手动放。", 12, C.text2);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.topMargin = Ui.dp(7);
+                why.addView(t1, lp);
+                s.add(why, 2);
+
+                s.section("手动添加（三步）", null);
+                GlassCard steps = s.card(26, 16);
+                steps.addView(stepRow(s, "1", "回到桌面，双指捏合或长按空白处", "进入桌面编辑状态"));
+                steps.addView(s.divider());
+                steps.addView(stepRow(s, "2", "点「小部件 / 添加小部件」", "在列表里找「电量检测系统」或「电量圆环」"));
+                steps.addView(s.divider());
+                steps.addView(stepRow(s, "3", "按住 4×2 的圆环卡片拖到桌面", "松手即添加，点按可直接进入应用"));
+                s.add(steps, 8);
+
+                GlassCard alt = s.card(26, 16);
+                alt.addView(Ui.tv(this_ctx(), "列表里还是没有？", 14, Ui.SEMI, C.text));
+                TextView t2 = s.text("· 在系统设置里给本应用打开「桌面快捷方式」与「后台弹出界面」权限\n"
+                        + "· HyperOS 需在「设置 → 桌面 → 小部件」里关闭「仅显示推荐」\n"
+                        + "· 换用系统自带桌面再试一次（第三方桌面对小部件支持不一致）\n"
+                        + "· 若其他应用的小部件也缺失，说明是该 ROM 的过滤策略，与本应用无关", 12, C.text2);
+                t2.setLineSpacing(Ui.dpf(4), 1f);
+                LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                tlp.topMargin = Ui.dp(7);
+                alt.addView(t2, tlp);
+                s.add(alt, 10);
+
+                s.primaryAction("再试一次一键添加", new Runnable() {
                     @Override
-                    public void onClick(android.content.DialogInterface d, int w) {
+                    public void run() {
+                        closeSheetTop();
                         addWidget();
                     }
-                }).show();
+                });
+            }
+        }));
     }
+
+    private void closeSheetTop() {
+        if (sheet != null) sheet.closeNow();
+    }
+
+    private View stepRow(Sheet s, String no, String title, String sub) {
+        LinearLayout r = Ui.row(this);
+        r.setPadding(0, Ui.dp(9), 0, Ui.dp(9));
+        TextView n = Ui.tv(this, no, 11, Ui.SEMI, 0xFFFFFFFF);
+        n.setGravity(android.view.Gravity.CENTER);
+        n.setBackground(Shapes.gradient(C.accent, C.accentAlt, 11,
+                android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT));
+        r.addView(n, new LinearLayout.LayoutParams(Ui.dp(22), Ui.dp(22)));
+        LinearLayout mid = Ui.column(this);
+        mid.setPadding(Ui.dp(10), 0, 0, 0);
+        mid.addView(Ui.tv(this, title, 13, Ui.SEMI, C.text));
+        TextView sb = Ui.tv(this, sub, 11, Ui.REG, C.text3);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = Ui.dp(2);
+        mid.addView(sb, slp);
+        r.addView(mid, Ui.lpw(1));
+        return r;
+    }
+
+    /** 设置页的小组件预览：路由到二级页面，改用应用自己的玻璃卡片与按钮 */
+    public void previewWidget() {
+        Snap s0 = null;
+        try {
+            s0 = App.repo().lastSample();
+        } catch (Throwable ignored) {
+        }
+        final RemoteViews rv = WidgetPush.build(this, s0);
+        final int have = WidgetPush.count(this);
+        openSheet(new Sheet(this, "桌面小组件", "4×2 · 圆环电量 · 点按进应用").body(new Sheet.Body() {
+            @Override
+            public void build(Sheet s) {
+                GlassCard pv = s.card(26, 16);
+                LinearLayout holder = Ui.column(this_ctx());
+                holder.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+                try {
+                    View v = rv.apply(this_ctx(), null);
+                    holder.addView(v, new LinearLayout.LayoutParams(Ui.dp(300), Ui.dp(132)));
+                } catch (Throwable t) {
+                    holder.addView(Ui.tv(this_ctx(), "预览渲染失败，桌面仍可正常显示", 12, Ui.REG, C.text3));
+                }
+                pv.addView(holder);
+                TextView cap = s.text("以上与桌面实际显示一致：同一份 RemoteViews、同一套圆角与配色，"
+                        + "深色模式会自动换成深色底。", 11.5f, C.text3);
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                clp.topMargin = Ui.dp(10);
+                pv.addView(cap, clp);
+                s.add(pv, 2);
+
+                s.section("状态", null);
+                GlassCard st = s.card(24, 16);
+                st.addView(s.infoRow("桌面已有", have + " 个"));
+                st.addView(s.infoRow("尺寸", "4×2（可横向拉伸）"));
+                st.addView(s.infoRow("刷新", "服务运行时 30 秒一次"));
+                st.addView(s.infoRow("点按", "打开应用概览页"));
+                s.add(st, 8);
+
+                TextView hint = s.text("系统支持时会弹出「添加到桌面」确认框；"
+                        + "部分 ROM 会静默拦截这个请求，那就走手动添加的分步引导。", 11.5f, C.text3);
+                s.add(hint, 12);
+
+                s.pairActions("添加失败？看引导", new Runnable() {
+                    @Override
+                    public void run() {
+                        closeSheetTop();
+                        widgetGuide();
+                    }
+                }, "添加到桌面", new Runnable() {
+                    @Override
+                    public void run() {
+                        closeSheetTop();
+                        addWidget();
+                    }
+                });
+            }
+        }));
+    }
+
 
     public String vendorHint() {
         String brand = (Build.MANUFACTURER + "/" + Build.BRAND).toLowerCase();
