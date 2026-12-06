@@ -38,6 +38,10 @@ public class Snap {
     public String tech;
     public String sysHealth;
 
+    // 1.2.3：常规模式（无 Root / 无 Shizuku）下这两个值可能来自推算，界面上标「估算」
+    public boolean voltEst;
+    public boolean curEst;
+
     public double levelPct() {
         return scale <= 1 ? level : level * 100.0 / scale;
     }

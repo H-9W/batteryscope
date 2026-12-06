@@ -449,6 +449,9 @@ public final class LiveStream {
                 if (bm != null) {
                     int v = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
                     if (v != Integer.MIN_VALUE) curUa = v;
+                    // 1.2.4：个别 ROM（ColorOS）按 mA 上报，91% 充电时只给 2 这种数；
+                    // 不换算会把 0.5 W 显示成 2 mW。小于 20 mA 一律按 mA 解释。
+                    if (curUa != 0 && Math.abs(curUa) < 20000) curUa *= 1000;
                     cc = bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
                 }
             } catch (Throwable ignored) {

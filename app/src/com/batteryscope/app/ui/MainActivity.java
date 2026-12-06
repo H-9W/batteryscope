@@ -1212,7 +1212,7 @@ public class MainActivity extends Activity {
     public String vendorHint() {
         String brand = (Build.MANUFACTURER + "/" + Build.BRAND + "/" + Build.DEVICE).toLowerCase();
         String base = "先用 Root（Magisk/KernelSU 弹窗允许）或 Shizuku（安装后启动服务并授权）激活；"
-                + "未激活时也能查看实时电量、功率、电压、温度与总损耗。";
+                + "常规模式下也能查看实时电量、功率、电压、温度与总损耗。";
 
         if (brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco")) {
             return base + "\nMIUI/HyperOS：开发者选项里必须打开「USB 调试（安全设置）」，否则 Shizuku 起不来；"

@@ -19,6 +19,8 @@ public final class Prefs {
     public static final String K_LAST_HTML_NAME = "last_html_name";
     public static final String K_LAST_HTML_AT = "last_html_at";
     public static final String K_LAST_HTML_SIZE = "last_html_size";
+    // 1.2.4：手动锁定常规模式——不调用 su / Shizuku，方便对比与省电，也方便验证常规链路
+    public static final String K_FORCE_BASE = "force_base";
 
     private Prefs() {
     }
@@ -47,6 +49,14 @@ public final class Prefs {
 
     public static boolean overlay() {
         return sp.getBoolean(K_OVERLAY, false);
+    }
+
+    public static boolean forceBase() {
+        return sp.getBoolean(K_FORCE_BASE, false);
+    }
+
+    public static void forceBase(boolean v) {
+        sp.edit().putBoolean(K_FORCE_BASE, v).apply();
     }
 
     public static void overlay(boolean v) {

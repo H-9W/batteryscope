@@ -239,8 +239,8 @@ public class DetailPage extends Page {
         refreshStats();
 
         Snap s = reader.read(false);
-        vVolt.setText(Fmt.volt(s.voltMv));
-        vCur.setText(Fmt.current(s.curUa));
+        vVolt.setText((s.voltEst ? "≈" : "") + Fmt.volt(s.voltMv));
+        vCur.setText((s.curEst ? "≈" : "") + Fmt.current(s.curUa));
         vTemp.setText(Fmt.temp(s.tempTenth));
         vLevel.setText(Math.round(s.levelPct()) + "%");
         vTech.setText(s.tech == null ? "锂离子" : s.tech);

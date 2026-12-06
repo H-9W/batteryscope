@@ -19,6 +19,7 @@ import com.batteryscope.app.Fmt;
 import com.batteryscope.app.Prefs;
 import com.batteryscope.app.Ui;
 import com.batteryscope.app.core.Shell;
+import com.batteryscope.app.data.BaseUsage;
 import com.batteryscope.app.data.Repo;
 
 import java.time.LocalDate;
@@ -110,11 +111,37 @@ public class RankingPage extends Page {
         List<Repo.DayBar> bars = repo.bars(days);
         double total = repo.sumMah(bars);
         Map<String, Double> comps = repo.compTotals(days);
-        List<Repo.AppDrain> drains = top ? repo.appDrains(days, 40) : repo.appDrainsAsc(days, 40);
+        // 1.2.4：没有 Root / Shizuku 时，用「使用情况访问」按前台时长分摊实测总损耗，
+        // 分摊总和 == 总损耗，账目对得上；有 batterystats 时仍优先用 UID 级真值。
+        boolean baseMode = !Shell.active();
+        List<Repo.AppDrain> drains;
+        if (baseMode) {
+            drains = BaseUsage.available(ctx)
+                    ? BaseUsage.ranks(ctx, days, total, top)
+                    : new ArrayList<Repo.AppDrain>();
+        } else {
+            drains = top ? repo.appDrains(days, 40) : repo.appDrainsAsc(days, 40);
+        }
 
         List<Item> items = new ArrayList<>(drains.size());
         for (Repo.AppDrain d : drains) {
-            items.add(new Item(d, IconLoader.resolve(ctx, d.uid, d.pkg)));
+            IconLoader.Info info = IconLoader.resolve(ctx, d.uid, d.pkg);
+            if (d.uid == BaseUsage.UID_SYSTEM) {
+                info.label = "系统与待机";
+                info.system = true;
+            }
+            items.add(new Item(d, info));
+        }
+        // 常规模式没有 batterystats 组件拆分，旧的拆分值会和当前总损耗对不上；
+        // 用亮屏时长估一个屏幕功耗，其余整体归入「其他」，保证图例合计 == 总损耗。
+        if (baseMode) {
+            comps = new java.util.HashMap<>();
+            double ratio = BaseUsage.screenOnRatio(ctx, days);
+            if (ratio > 0 && total > 0) {
+                double onHours = ratio * days * 24.0;
+                double screenMah = 900.0 * onHours / 3.85;   // 亮屏按 0.9 W 估
+                comps.put("scrn", Math.min(total * 0.85, screenMah));
+            }
         }
 
         String sig = signature(total, comps, items);
@@ -216,7 +243,12 @@ public class RankingPage extends Page {
             bodyAdd(listCard, 10);
         }
 
-        TextView note = Ui.tv(ctx, "口径：应用与系统耗电来自系统 batterystats 的 UID 级估算，"
+        boolean baseMode2 = !Shell.active();
+        TextView note = Ui.tv(ctx, baseMode2
+                ? "口径：常规模式按「使用情况访问」里的前台时长，把实测总损耗分摊到各应用，"
+                + "分摊总和等于总损耗；没有前台时长的部分归到「系统与待机」。"
+                + "这是估算，不是 batterystats 真值；插上 Root / Shizuku 后自动切换成 UID 级实测。"
+                : "口径：应用与系统耗电来自系统 batterystats 的 UID 级估算，"
                 + "按采样间隔差分累积（1 秒间隔约 5 秒归因一次）；"
                 + "总损耗来自电荷计数器差值。共享 UID 自动匹配主包，纯系统 UID 单独归类。",
                 11.5f, Ui.REG, C.text3);
@@ -452,7 +484,9 @@ public class RankingPage extends Page {
                 nm.setMaxLines(1);
                 nm.setEllipsize(TextUtils.TruncateAt.END);
                 mid.addView(nm);
-                TextView pk = Ui.tv(ctx, (it.d.pkg == null ? "系统 UID" : it.d.pkg), 11, Ui.REG, C.text3);
+                TextView pk = Ui.tv(ctx, (it.d.pkg == null
+                ? (it.d.uid == BaseUsage.UID_SYSTEM ? "系统与待机（估算）" : "系统 UID")
+                : it.d.pkg), 11, Ui.REG, C.text3);
                 pk.setMaxLines(1);
                 pk.setEllipsize(TextUtils.TruncateAt.END);
                 mid.addView(pk);
@@ -555,8 +589,16 @@ public class RankingPage extends Page {
 
     private String emptyHint() {
         if (!Shell.active()) {
-            return "激活 Root 或 Shizuku 后，才能按 UID 读取系统耗电归因。\n"
-                    + "未激活时仍可查看实时功率、电压与总损耗。";
+            if (!BaseUsage.available(ctx)) {
+                return "常规模式也能出应用排行，只需给一次「使用情况访问」权限：\n"
+                        + "设置 → 使用情况访问权限 → 本应用 → 允许。\n"
+                        + "授权后按前台时长分摊实测总损耗，不需要 Root。";
+            }
+            com.batteryscope.app.data.Snap last = repo.lastSample();
+            if (last != null && last.charging) {
+                return "设备正在充电，系统不累计放电量；\n拔掉充电器、放电几分钟后排行会自动生成。";
+            }
+            return "已在按前台时长分摊总损耗；\n再攒几分钟放电记录，就能看到应用与系统排行。";
         }
         com.batteryscope.app.data.Snap last = repo.lastSample();
         if (last != null && last.charging) {

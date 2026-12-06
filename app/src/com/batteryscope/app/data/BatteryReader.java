@@ -23,6 +23,61 @@ public class BatteryReader {
     private int cachedUa = 0;
     private int cachedVolt = 0;
 
+    // ---------------- 1.2.3 常规模式：没有 Root / Shizuku 时的推算
+    // 电荷计数器（CHARGE_COUNTER）不需要权限就能读，用它的变化率反推电流；
+    // 电压拿不到时按锂电池开路电压曲线 + 充电抬升估算，保证功率不是 0 或瞎编。
+    private static final int H_N = 24;
+    private static final long[] hCc = new long[H_N];
+    private static final long[] hTs = new long[H_N];
+    private static int hHead = 0;
+    private static int hCount = 0;
+
+    private static synchronized void pushCc(long ts, long cc) {
+        if (cc <= 0) return;
+        hCc[hHead] = cc;
+        hTs[hHead] = ts;
+        hHead = (hHead + 1) % H_N;
+        if (hCount < H_N) hCount++;
+    }
+
+    /** 用 15–90 秒前的电荷计数器差值算电流（µA）；样本不足或跨充电状态跳变时返回 0 */
+    private static synchronized int estimateCurrentUa(long now, long cc) {
+        if (cc <= 0 || hCount < 2) return 0;
+        long bestCc = 0;
+        long bestTs = 0;
+        for (int k = 1; k <= hCount; k++) {
+            int idx = (hHead - k + H_N * 2) % H_N;
+            long dt = now - hTs[idx];
+            if (dt < 8000L) continue;           // 太近，量化误差大
+            if (dt > 100000L) break;            // 太旧，窗口过长
+            bestCc = hCc[idx];
+            bestTs = hTs[idx];
+            break;
+        }
+        if (bestTs <= 0 || bestCc <= 0) return 0;
+        long dt = now - bestTs;
+        long dCc = Math.abs(cc - bestCc);
+        if (dCc < 700) return 0;               // 变化太小，多半是量化噪声
+        // µAh/s × 3600 = µA；再按 8 秒一档取整，避免读数跳字
+        double ua = dCc * 3600.0 / dt;
+        if (ua < 3000 || ua > 12000000) return 0;
+        return (int) Math.round(ua / 1000.0) * 1000;
+    }
+
+    /** 无电压时的锂电池开路电压估算（含充电抬升），返回 mV */
+    private static int estimateVoltMv(double pct, boolean charging) {
+        double p = Math.max(0, Math.min(100, pct));
+        double ocv;
+        if (p >= 90) ocv = 4.10 + 0.10 * (p - 90) / 10;
+        else if (p >= 70) ocv = 3.94 + 0.16 * (p - 70) / 20;
+        else if (p >= 50) ocv = 3.82 + 0.12 * (p - 50) / 20;
+        else if (p >= 30) ocv = 3.71 + 0.11 * (p - 30) / 20;
+        else if (p >= 10) ocv = 3.55 + 0.16 * (p - 10) / 20;
+        else ocv = 3.35 + 0.20 * p / 10;
+        if (charging) ocv += 0.12;
+        return (int) Math.round(ocv * 1000);
+    }
+
     // sysfs（Root 通道）读到的值缓存，供高频的浅读复用，避免每次拉起 su
     private static volatile int sysVoltMv, sysCurUa, sysTempTenth, sysLevelPct;
     private static volatile long sysCcUah, sysFullUah, sysDesignUah;
@@ -75,7 +130,12 @@ public class BatteryReader {
                     int avg = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE);
                     if (avg != Integer.MIN_VALUE && avg != 0) fwCur = avg;
                 }
-                if (fwCur != 0) cachedUa = fwCur;
+                if (fwCur != 0) {
+                    // 1.2.3：个别 ROM（实测 ColorOS）把 framework 电流按 mA 上报，91% 充电时只给 210，
+                    // 直接当 µA 会得到 0.2 mA → 1 mW 这种不可能的值。充电态下小于 20 mA 一律按 mA 解释。
+                    if (s.charging && Math.abs(fwCur) < 20000) fwCur *= 1000;
+                    cachedUa = fwCur;
+                }
                 int cap = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
                 // ColorOS 的 CAPACITY 可能长期回报 100，只在状态栏电量缺失时才兜底
                 if (cap > 0 && (s.level < 0 || s.scale <= 0)) s.level = cap;
@@ -84,9 +144,24 @@ public class BatteryReader {
         }
         s.ccUah = cc;
         s.fwCcUah = cc;
+        pushCc(s.ts, cc);
+        // 1.2.3 常规模式：框架电流恒为 0 时，用电荷计数器变化率反推（15–90 秒窗口）
+        if (fwCur == 0 && cc > 0) {
+            int est = estimateCurrentUa(s.ts, cc);
+            if (est != 0) {
+                fwCur = est;
+                s.curEst = true;
+                cachedUa = est;
+            }
+        }
         s.curUa = cachedUa;
         // 个别 ROM（如 ColorOS）framework 回报的 voltage 是无效小值，做一次合理性校验
         if (s.voltMv < 1000 || s.voltMv > 60000) s.voltMv = 0;
+        // 1.2.3：电压拿不到时按电量与充电状态估算，避免功率被 0 卡死
+        if (s.voltMv == 0 && s.level > 0) {
+            s.voltMv = estimateVoltMv(s.levelPct(), s.charging);
+            s.voltEst = true;
+        }
         cachedVolt = s.voltMv;
 
         // 极少数机型 framework 电流恒为 0，用电压与容量做兜底估算
@@ -181,10 +256,18 @@ public class BatteryReader {
                 sysAt = System.currentTimeMillis();
             }
         }
+        // 1.2.3：根通道/系统仓都可能晚到一步，最后再用最终 cc 补一次电流估算
+        if (s.curUa == 0 && s.ccUah > 0) {
+            pushCc(s.ts, s.ccUah);
+            int est = estimateCurrentUa(s.ts, s.ccUah);
+            if (est != 0) {
+                s.curUa = est;
+                s.curEst = true;
+                if (s.voltMv > 0) s.powerMw = mw(s.voltMv, est);
+            }
+        }
         return s;
     }
-
-    // ------------------------------------------------------------ 后台快速采样
 
     private static volatile Snap fastSnap;
     private static volatile long fastAt;

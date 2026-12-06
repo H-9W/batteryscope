@@ -2,6 +2,8 @@ package com.batteryscope.app.core;
 
 import android.os.ParcelFileDescriptor;
 
+import com.batteryscope.app.Prefs;
+
 import java.io.ByteArrayOutputStream;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
@@ -19,7 +21,7 @@ public final class Shell {
     public enum Mode {NONE, ROOT, SHIZUKU}
 
     private static volatile Mode mode = Mode.NONE;
-    private static volatile String note = "未激活";
+    private static volatile String note = "常规模式";
     private static volatile String sysDir = "/sys/class/power_supply/battery";
     private static volatile long lastDetect = 0;
 
@@ -50,6 +52,12 @@ public final class Shell {
     /** 探测两条通道，优先 Root；preferShizuku 时先试 Shizuku */
     public static synchronized void detect(boolean preferShizuku) {
         lastDetect = System.currentTimeMillis();
+        // 1.2.4：用户手动锁定常规模式时，连探测都不做，确保不触发 su / Shizuku 授权弹窗
+        if (Prefs.forceBase()) {
+            mode = Mode.NONE;
+            note = "常规模式（已锁定）";
+            return;
+        }
         if (preferShizuku && testShizuku()) {
             mode = Mode.SHIZUKU;
             note = "Shizuku 通道已连接";

@@ -685,14 +685,20 @@ public class DashboardPage extends Page {
                 C.dark ? 0.24f : 0.11f), 13));
         tvRemain.setText(Shell.active()
                 ? "数据源：" + (Shell.mode() == Shell.Mode.ROOT ? "Root" : "Shizuku")
-                : "数据源：系统电池服务");
+                : "数据源：常规模式" + ((s.voltEst || s.curEst) ? " · 含估算" : ""));
 
-        tvPower.setText(Fmt.power(s.watt()));
-        tvVolt.setText(Fmt.volt(s.voltMv));
+        if (s.powerMw == 0 && s.curUa == 0) {
+            tvPower.setText("--");
+        } else {
+            tvPower.setText((s.voltEst || s.curEst ? "≈" : "") + Fmt.power(s.watt()));
+        }
+        tvVolt.setText((s.voltEst ? "≈" : "") + Fmt.volt(s.voltMv));
         tvTemp.setText(Fmt.temp(s.tempTenth));
         // 实时流在跑的时候用最近 3 秒均值，读数比 4 秒快照更贴近"此刻"
         float livePw = LiveStream.avgPowerMw(3000L);
         if (livePw > 0) tvPower.setText(Fmt.power(livePw / 1000.0));
+        // 1.2.4：充电时整机功率不可能只有几十毫瓦，这种小值来自坏电流/坏单位，宁可显示 -- 也不报错数
+        if (s.charging && s.powerMw < 50 && livePw < 50) tvPower.setText("--");
         long liveAt = LiveStream.lastTs();
         if (System.currentTimeMillis() - liveAt < 6000L) {
             int lv2 = LiveStream.lastVoltMv();
@@ -881,7 +887,7 @@ public class DashboardPage extends Page {
                 GlassCard comp = s.card(24, 16);
                 if (comps.isEmpty()) {
                     comp.addView(s.text("尚未读取系统 batterystats（需要 Root 或 Shizuku）。"
-                            + "未激活时只统计总量与实时功耗。", 11.5f, C.text3));
+                            + "常规模式下只统计总量与实时功耗。", 11.5f, C.text3));
                 } else {
                     for (Map.Entry<String, Double> e : comps.entrySet()) {
                         comp.addView(s.infoRow(compLabel(e.getKey()), Fmt.mah(e.getValue())));
@@ -934,7 +940,7 @@ public class DashboardPage extends Page {
         if (list.isEmpty()) {
             TextView t = Ui.tv(ctx, Shell.active()
                     ? "正在采集应用耗电，每 10 分钟差分一次，放电后自动生成排行"
-                    : "尚未激活：只能统计总量，激活后可归因到具体应用", 12.5f, Ui.REG, C.text3);
+                    : "常规模式：只统计总量；启用 Root / Shizuku 后可归因到具体应用", 12.5f, Ui.REG, C.text3);
             t.setPadding(0, Ui.dp(8), 0, Ui.dp(4));
             rankBox.addView(t);
             return;
@@ -991,7 +997,7 @@ public class DashboardPage extends Page {
         TextView title = Ui.tv(ctx, "激活后可读取应用级耗电", 14, Ui.SEMI, C.text);
         c.addView(title);
         TextView sub = Ui.tv(ctx, "通过 Root 或 Shizuku 读取系统 batterystats，"
-                + "把当天损耗归因到具体应用。未激活时只统计总量与实时功耗。", 12, Ui.REG, C.text2);
+                + "把当天损耗归因到具体应用。常规模式下只统计总量与实时功耗。", 12, Ui.REG, C.text2);
         sub.setLineSpacing(Ui.dpf(3), 1f);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);

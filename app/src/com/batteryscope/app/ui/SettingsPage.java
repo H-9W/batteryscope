@@ -2,6 +2,9 @@ package com.batteryscope.app.ui;
 
 import android.app.AlertDialog;
 import android.content.DialogInterface;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.PowerManager;
 import android.graphics.Typeface;
 import android.view.Gravity;
 import android.view.View;
@@ -338,7 +341,7 @@ public class SettingsPage extends Page {
                 + "（versionCode " + com.batteryscope.app.Version.CODE + "）", 13)));
         ac.addView(infoRow("包名", Ui.value(ctx, "com.batteryscope.app", 13)));
         ac.addView(infoRow("通道", Ui.value(ctx, Shell.mode() == Shell.Mode.ROOT ? "Root"
-                : (Shell.mode() == Shell.Mode.SHIZUKU ? "Shizuku" : "未激活"), 13)));
+                : (Shell.mode() == Shell.Mode.SHIZUKU ? "Shizuku" : "常规模式"), 13)));
         add(ac, 0);
 
         // ---------------- 版本更新（只展示当前版本）
@@ -388,7 +391,31 @@ public class SettingsPage extends Page {
     private void rebuildActivation() {
         if (actBox == null) return;
         clear(actBox);
-        actBox.addView(modeRow("Root", "su 授权后可读全部 sysfs 与 batterystats",
+        // 1.2.3：常规模式是默认可用状态，不再叫「未激活」——不 Root、不 Shizuku 也能正常统计
+        actBox.addView(modeRow("常规模式", "不 Root、不装 Shizuku，用系统电池服务 + 电荷计数器推算；实时功率、损耗、充电记录、导出都可用",
+                Shell.mode() == Shell.Mode.NONE, "说明", new Runnable() {
+                    @Override
+                    public void run() {
+                        DataGuide.open(host);
+                    }
+                }));
+        actBox.addView(divider());
+        // 1.2.4：想完全回到常规模式时一键锁定，不探测 su / Shizuku，也方便对比两种口径
+        actBox.addView(modeRow("锁定常规模式", Prefs.forceBase()
+                        ? "已锁定：不调用 su / Shizuku，排行按前台时长分摊实测总损耗"
+                        : "锁定后不触发 Root / Shizuku 授权，全部按常规模式估算；随时可解锁",
+                Prefs.forceBase(), Prefs.forceBase() ? "解锁" : "锁定", new Runnable() {
+                    @Override
+                    public void run() {
+                        Prefs.forceBase(!Prefs.forceBase());
+                        Shell.detect(false);
+                        rebuildActivation();
+                        rebuildData();
+                        host.toast(Prefs.forceBase() ? "已锁定常规模式" : "已解锁，下次刷新可用增强通道");
+                    }
+                }));
+        actBox.addView(divider());
+        actBox.addView(modeRow("Root", "可选增强：读 sysfs 明细，逐应用归因更准",
                 Shell.mode() == Shell.Mode.ROOT, "检测并激活", new Runnable() {
                     @Override
                     public void run() {
@@ -396,11 +423,19 @@ public class SettingsPage extends Page {
                     }
                 }));
         actBox.addView(divider());
-        actBox.addView(modeRow("Shizuku", "免 root，需要安装 Shizuku 并由系统服务执行只读命令",
+        actBox.addView(modeRow("Shizuku", "可选增强：免 root，由系统服务执行只读命令",
                 Shell.mode() == Shell.Mode.SHIZUKU, "授权", new Runnable() {
                     @Override
                     public void run() {
                         host.activateShizuku();
+                    }
+                }));
+        actBox.addView(divider());
+        actBox.addView(modeRow("后台保活", "把本应用排除在电池优化外，锁屏后采样不会被系统掐断",
+                ignoringBattery(), "去设置", new Runnable() {
+                    @Override
+                    public void run() {
+                        requestIgnoreBattery();
                     }
                 }));
 
@@ -417,6 +452,31 @@ public class SettingsPage extends Page {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         vlp.topMargin = Ui.dp(6);
         actBox.addView(vendor, vlp);
+    }
+
+    /** 是否已在电池优化白名单里（免 Root 时这项决定采样能不能长期跑） */
+    private boolean ignoringBattery() {
+        try {
+            PowerManager pm = (PowerManager) ctx.getSystemService(android.content.Context.POWER_SERVICE);
+            return pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 先弹系统「允许后台不受限」对话框；厂商 ROM 不支持时退回电池优化列表页 */
+    private void requestIgnoreBattery() {
+        try {
+            Intent i = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            i.setData(Uri.parse("package:" + ctx.getPackageName()));
+            ctx.startActivity(i);
+        } catch (Throwable t) {
+            try {
+                ctx.startActivity(new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (Throwable t2) {
+                host.toast("打不开系统设置，请在「设置 → 电池 → 应用耗电管理」里允许后台运行");
+            }
+        }
     }
 
     private LinearLayout modeRow(String name, String sub, boolean active, String btn, final Runnable r) {
@@ -474,7 +534,7 @@ public class SettingsPage extends Page {
         dataBox.addView(infoRow("数据通道", Ui.value(ctx,
                 Shell.mode() == Shell.Mode.ROOT ? "Root"
                         : (Shell.mode() == Shell.Mode.SHIZUKU ? "Shizuku"
-                        : (ShizukuBridge.classPresent() ? "Shizuku 已内置，未授权" : "未激活")), 13)));
+                        : (ShizukuBridge.classPresent() ? "Shizuku 已内置，未授权" : "常规模式")), 13)));
     }
 
     private String widgetState() {

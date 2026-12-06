@@ -8,11 +8,11 @@
 
 <p>A pure-Java Android battery & power monitor with a fully Chinese UI, liquid-glass design,<br />and two activation channels: <b>Root</b> and <b>Shizuku</b>.</p>
 
-![Version](https://img.shields.io/badge/version-1.2.2-2EA043?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.2.4-2EA043?style=flat-square)
 ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white&style=flat-square)
 ![targetSdk](https://img.shields.io/badge/targetSdk-36-4285F4?style=flat-square)
-![Java](https://img.shields.io/badge/Java-11.7k%20lines-E76F00?logo=openjdk&logoColor=white&style=flat-square)
-![Size](https://img.shields.io/badge/APK-503%20KB-7C3AED?style=flat-square)
+![Java](https://img.shields.io/badge/Java-12.6k%20lines-E76F00?logo=openjdk&logoColor=white&style=flat-square)
+![Size](https://img.shields.io/badge/APK-507%20KB-7C3AED?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-2EA043?style=flat-square)
 
 [**Download APK**](../../releases/latest) &nbsp;·&nbsp; [中文说明](README.md) &nbsp;·&nbsp; [Issues](../../issues)
@@ -42,13 +42,15 @@
 - Absolute-time aligned sampling with ≤ 2 ms jitter; `batterystats` attribution is paced by the sampling interval itself (1 s interval ≈ one attribution every 5 s, since a dump costs 200–400 ms of system CPU).
 - A single long-lived privileged process (Root `su -c` loop or a Shizuku remote process) streams `current_now / voltage_now` at 5 Hz into a 3-minute ring buffer shared by the waveform, power readout, ETA and verification panel.
 - Battery level follows the system status-bar `level / scale`; vendor `BATTERY_PROPERTY_CAPACITY` is only a fallback, fixing ColorOS devices that report 100% while the UI shows 90-something.
-- No AndroidX or Material dependency; all views are hand-drawn on the framework. APK is **503 KB**.
+- No AndroidX or Material dependency; all views are hand-drawn on the framework. APK is **507 KB** (57 Java files, ~12,600 lines).
 
 ### Download
 
 | Version | Date | APK | Size | Highlights |
 | --- | --- | --- | --- | --- |
-| **v1.2.2** (latest) | 2026-12-06 | [BatteryScope-1.2.2.apk](../../releases/download/v1.2.2/BatteryScope-1.2.2.apk) | 503 KB | Full-vendor battery nodes: curated directories first, then a scan of `/sys/class/power_supply/*`; voltage/current/temp aliases, capacity and cycle count fall back to `bms`, Root calls retry on timeout. Vendor keep-alive guidance now covers Samsung, Meizu, RedMagic/Nubia, Motorola, Sony, ASUS, Lenovo, ZTE, Transsion, Pixel and Nothing, with a generic path for unknown brands (iOS unsupported). The blur-strength setting, slider, pref and backup field were removed on request; the glass backdrop uses a fixed strength |
+| **v1.2.4** (latest) | 2026-12-06 | [BatteryScope-1.2.4.apk](../../releases/download/v1.2.4/BatteryScope-1.2.4.apk) | 507 KB | Regular mode now has app-level ranking: with Usage Access granted, measured drain is split across apps by foreground time and always sums back to the measured total; a "System & idle" row keeps the ledger balanced. Root/Shizuku can be layered on top and automatically switch to true UID data; a "Lock regular mode" switch lets you verify the no-root path on a rooted phone |
+| v1.2.3 | 2026-12-06 | [BatteryScope-1.2.3.apk](../../releases/download/v1.2.3/BatteryScope-1.2.3.apk) | 507 KB | Regular mode: no Root, no Shizuku — normal Android permissions are enough for live power, daily drain, charge sessions and HTML export. When framework current is 0 the app derives it from `CHARGE_COUNTER` deltas; when voltage is invalid it estimates from the Li-ion OCV curve and marks values with "≈". Normal mode is the default state, Root/Shizuku become optional upgrades, and a one-tap battery-optimisation exemption was added |
+| v1.2.2 | 2026-12-06 | [BatteryScope-1.2.2.apk](../../releases/download/v1.2.2/BatteryScope-1.2.2.apk) | 503 KB | Full-vendor battery nodes: curated directories first, then a scan of `/sys/class/power_supply/*`; voltage/current/temp aliases, capacity and cycle count fall back to `bms`, Root calls retry on timeout. Vendor keep-alive guidance now covers Samsung, Meizu, RedMagic/Nubia, Motorola, Sony, ASUS, Lenovo, ZTE, Transsion, Pixel and Nothing, with a generic path for unknown brands (iOS unsupported). The blur-strength setting, slider, pref and backup field were removed on request; the glass backdrop uses a fixed strength |
 | v1.2.1 | 2026-12-06 | [BatteryScope-1.2.1.apk](../../releases/download/v1.2.1/BatteryScope-1.2.1.apk) | 503 KB | Settings gains an "Export data" page (report contents → export HTML → reopen the last report in an in-app WebView, or clear it), the "where do these numbers come from" page rewritten around a 30-second version, multi-core check gets a calibration bar and reading guide, detail page drops the duplicate hourly chart, blur slider now actually applies, widget/icon page shows pinned state plus manual refresh buttons |
 | v1.2 | 2026-12-06 | [BatteryScope-1.2.apk](../../releases/download/v1.2/BatteryScope-1.2.apk) | 495 KB | Home-screen placement finally works (shortcut / widget / capsule), three-way battery capacity audit, health vs. system status explained separately, plain-language "where do these numbers come from" page, calibration progress in multi-core check, per-hour reconciliation, plain-language metrics wording |
 | v1.1.3 | 2026-12-06 | [BatteryScope-1.1.3.apk](../../releases/download/v1.1.3/BatteryScope-1.1.3.apk) | 487 KB | dialogs replaced by second-level pages, continuous live waveform, four-way power verification, GitHub entry, reworked widget with add-guide, circular theme reveal, charge/data upgrade |

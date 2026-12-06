@@ -8,11 +8,11 @@
 
 <p>纯 Java 编写的 Android 电量 / 功耗监测工具。全中文界面，融 ColorOS 15 的柔和底色与 ColorOS 16 的液态玻璃，Root 与 Shizuku 双通道激活。</p>
 
-![Version](https://img.shields.io/badge/version-1.2.2-2EA043?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.2.4-2EA043?style=flat-square)
 ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white&style=flat-square)
 ![targetSdk](https://img.shields.io/badge/targetSdk-36-4285F4?style=flat-square)
-![Java](https://img.shields.io/badge/Java-11.7k%20lines-E76F00?logo=openjdk&logoColor=white&style=flat-square)
-![Size](https://img.shields.io/badge/APK-503%20KB-7C3AED?style=flat-square)
+![Java](https://img.shields.io/badge/Java-12.6k%20lines-E76F00?logo=openjdk&logoColor=white&style=flat-square)
+![Size](https://img.shields.io/badge/APK-507%20KB-7C3AED?style=flat-square)
 ![Deps](https://img.shields.io/badge/deps-none-6B7280?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-2EA043?style=flat-square)
 
@@ -73,7 +73,7 @@
 - **充电会话**：以系统「是否接着电源」为判据，插上自动开一条记录，拔掉收尾；充入电量优先取电荷计数器差值（没有该节点时按电流积分），峰值取最近 7 帧功率的**中位数**，避免系统偶发的一两帧电流毛刺被当成几十瓦；超过 30 W 且高于该次均值 3 倍的读数按「没测到」处理，升级时也会把历史里的异常峰值一并抹平；服务被杀或重启后用 `done=0` 的记录接着补完，不会把一次充电拆成两段。1.1.3 起额外记录电源类型（`EXTRA_PLUGGED`）与时间加权平均电压，详情页按 `%/h` 显示充入速度。
 - **桌面小组件**：`RemoteViews` + 画布自绘圆环位图（270° 弧、按电量取色），1.1.3 改为 4×2 横向玻璃卡（状态胶囊 + 功率 / 温度 + 脚注），深浅两套背景跟随主题；前台服务在采样时按 30 秒节流刷新，不必等系统 30 分钟的默认节拍。
 - **备份与恢复**：整份 JSON（`schema=2`，含日 / 小时汇总、排行、组件占比、充电记录与偏好，充电记录带电源类型与平均电压），写入 `MediaStore` 的「下载」目录；恢复前校验 `app` 与 `schema`，在事务里清空这几张表再整份导入，逐秒原始采样不受影响，旧版 `schema=1` 的备份也能导入。
-- **零依赖体积**：不使用 AndroidX / Material，全部框架原生 View 自绘，APK 仅 503 KB。
+- **零依赖体积**：不使用 AndroidX / Material，全部框架原生 View 自绘，APK 仅 507 KB。
 
 ## 工作原理
 
@@ -112,7 +112,9 @@ flowchart LR
 
 | 版本 | 日期 | APK | 大小 | 本次要点 |
 | --- | --- | --- | --- | --- |
-| **v1.2.2**（最新） | 2026-12-06 | [BatteryScope-1.2.2.apk](../../releases/download/v1.2.2/BatteryScope-1.2.2.apk) | 503 KB | 全厂商适配：电池节点改为「常见目录 + 整目录扫描」，电压/电流/温度/容量支持多套命名，容量与循环从 bms 补读，Root 超时自动重试；厂商保活提示覆盖三星、魅族、红魔/努比亚、摩托罗拉、索尼、华硕、联想、中兴、传音、Pixel、Nothing；按需求移除「玻璃模糊强度」设置与相关文案 |
+| **v1.2.4**（最新） | 2026-12-06 | [BatteryScope-1.2.4.apk](../../releases/download/v1.2.4/BatteryScope-1.2.4.apk) | 507 KB | 常规模式补齐应用排行：给一次「使用情况访问」就按前台时长把实测总损耗分摊到各应用，分摊总和严格等于总损耗；Root / Shizuku 随时可叠加并自动切换成 UID 级真值；新增「系统与待机」行与「锁定常规模式」开关 |
+| v1.2.3 | 2026-12-06 | [BatteryScope-1.2.3.apk](../../releases/download/v1.2.3/BatteryScope-1.2.3.apk) | 507 KB | 常规模式：不 Root、不装 Shizuku，只给系统正常授权也能完整跑；框架没有电流时用电荷计数器反推、没有有效电压时按电量曲线估算并标「≈」；设置里常规模式成为默认，新增后台保活一键白名单；无 Root 时健康度走两路估算 |
+| v1.2.2 | 2026-12-06 | [BatteryScope-1.2.2.apk](../../releases/download/v1.2.2/BatteryScope-1.2.2.apk) | 503 KB | 全厂商适配：电池节点改为「常见目录 + 整目录扫描」，电压/电流/温度/容量支持多套命名，容量与循环从 bms 补读，Root 超时自动重试；厂商保活提示覆盖三星、魅族、红魔/努比亚、摩托罗拉、索尼、华硕、联想、中兴、传音、Pixel、Nothing；按需求移除「玻璃模糊强度」设置与相关文案 |
 | v1.2.1 | 2026-12-06 | [BatteryScope-1.2.1.apk](../../releases/download/v1.2.1/BatteryScope-1.2.1.apk) | 503 KB | 设置新增「导出数据」二级页（报告内容 / 导出 HTML / 上次报告应用内预览与清除）、「这些数字是怎么来的」整页重排、多核验证加进度条与读法、详情页去掉重复小时图、模糊滑杆真正生效、桌面部件/图标状态与刷新入口 |
 | v1.2 | 2026-12-06 | [BatteryScope-1.2.apk](../../releases/download/v1.2/BatteryScope-1.2.apk) | 495 KB | 桌面终于能放上去（快捷方式 / 小部件 / 胶囊三选一）、电池数据三路核对、健康度与系统状态分开讲、新增白话说明页、多核验证显示校准进度、今日损耗对账、统计口径改大白话 |
 | v1.1.3 | 2026-12-06 | [BatteryScope-1.1.3.apk](../../releases/download/v1.1.3/BatteryScope-1.1.3.apk) | 487 KB | 全部弹窗改二级页面、实时波形连成一条、多核验证扩到四路、GitHub 入口、小组件重做与添加引导、主题圆形揭示、充电记录与数据升级 |
@@ -128,12 +130,12 @@ flowchart LR
 
 **1. 安装**
 
-从上方下载表取 `BatteryScope-1.2.2.apk`（或走 [Releases](../../releases/latest) 取最新版），用文件管理器直接安装（ColorOS / OriginOS 需允许「安装未知应用」）。
+从上方下载表取 `BatteryScope-1.2.4.apk`（或走 [Releases](../../releases/latest) 取最新版），用文件管理器直接安装（ColorOS / OriginOS 需允许「安装未知应用」）。
 
 ADB 安装注意：ColorOS 会拦截普通 `adb install`（`OPLUS_ADB_INSTALL_CANCEL`），可用 Root 通道：
 
 ```bash
-adb push BatteryScope-1.2.2.apk /data/local/tmp/bs.apk
+adb push BatteryScope-1.2.4.apk /data/local/tmp/bs.apk
 adb shell "su -c 'pm install -r -d --user 0 /data/local/tmp/bs.apk'"
 ```
 
@@ -154,6 +156,8 @@ adb shell "su -c 'pm install -r -d --user 0 /data/local/tmp/bs.apk'"
 
 | 版本 | 日期 | 主要变化 |
 | --- | --- | --- |
+| **v1.2.4** | 2026-12-06 | 常规模式也能出应用排行：新增 `BaseUsage`，用 `UsageStatsManager` 的包级前台时长，把电荷计数器实测的总损耗按比例分摊（App 池 88%，其余归「系统与待机」），分摊总和恒等于总损耗；有 Root / Shizuku 时仍优先 `batterystats` 的 UID 级真值。设置新增「锁定常规模式」，锁定后连 `su` 探测都不做，方便在装了 Root 的机器上验证常规链路。常规模式的排行页按亮屏时长估一个屏幕功耗份额，其余归「其他」，组件图例合计与总损耗对齐；排行口径文案随通道自动切换并标注估算 |
+| **v1.2.3** | 2026-12-06 | 常规模式成为默认状态：`BatteryReader` 在 `CURRENT_NOW/AVERAGE` 为 0 时，用 `CHARGE_COUNTER` 的 15–90 秒变化率反推电流（`ΔµAh × 3600 / Δs`，门槛 700 µAh 抗量化），`EXTRA_VOLTAGE` 无效时按锂电池 OCV 曲线 + 充电抬升估算电压；推算值在概览与详情标「≈」，两者都没有时显示 `--` 而不是假 0。`Shell.note` 与所有「未激活」文案改为「常规模式」，Root / Shizuku 变成可选增强；新增「后台保活」行（`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`）。无 Root 时 `BatteryAudit` 仍用「电量仓比例 + 充电会话」两路估算并说明第三路不可用 |
 | **v1.2.2** | 2026-12-06 | 全厂商适配：`Shell.probeSysDir` 先试 battery/bms/primary/maxfg/sec-battery 等常见目录，找不到就扫 `/sys/class/power_supply/*`；`readSysfs` 对电压（voltage_now/voltage_avg/voltage/vbat）、电流（current_now/current_avg/current/ibat）、温度、电荷支持别名，容量与循环从 bms 补读；Root 通道加超时重试。厂商保活提示扩到三星 / 魅族 / 红魔 / 努比亚 / 摩托罗拉 / 索尼 / 华硕 / 联想 / 中兴 / 传音 / Pixel / Nothing，未识别品牌走通用方案（苹果 iOS 不在支持范围）。按需求移除「玻璃模糊强度」设置、滑杆与偏好/备份字段，背景固定 `0.55` 强度。保留上一轮修复：二级页底部留白、导出副本退回 `cacheDir`、多核缺数原因按真实窗口说明 |
 | **v1.2.1** | 2026-12-06 | 设置新增「导出数据」二级页：报告内容清单 → 导出 HTML → 上次报告在应用内三级页面预览、可清除（只删预览副本，不动下载目录）；「这些数字是怎么来的」整页重排为 30 秒版 + 四路卡 + 何时看哪一路；多核验证加校准进度条、缺数原因与「这一页怎么读」；详情页去掉重复的今日小时图，统一跳概览的今日损耗明细；玻璃模糊缓存加入强度判断（拖滑杆即时生效）并调缓半径曲线；桌面小组件 / 图标页显示当前状态，新增刷新图标标题与立即刷新小组件 |
 | **v1.2** | 2026-12-06 | 桌面新增「放到桌面」三选一（桌面快捷方式 / 4×2 小部件 / 悬浮胶囊，小部件被 ROM 过滤时自动推快捷方式，图标文字随电量更新）、详情页电池信息逐项核对、新增「电池数据核对」三路容量交叉验证、健康度与系统 `health` 语义分开、新增白话说明页「这些数字是怎么来的」、多核验证加采集进度与窗口门槛、今日损耗加逐小时对账、设置页统计口径改大白话 |
@@ -174,7 +178,7 @@ adb shell "su -c 'pm install -r -d --user 0 /data/local/tmp/bs.apk'"
 ```powershell
 # 需要：JDK（17+）、Android SDK（platform android-36、build-tools 36.0.0）
 pwsh -File .\build.ps1
-# 产物：dist\电量检测系统-1.2.2.apk
+# 产物：dist\电量检测系统-1.2.4.apk
 ```
 
 > 构建脚本含中文，需用 PowerShell 7（`pwsh`）执行；Windows PowerShell 5.1 会按 ANSI 读取脚本导致解析失败。
@@ -214,7 +218,7 @@ keytool -genkeypair -keystore tools/batteryscope.keystore -alias batteryscope \
 └─ docs/                         使用说明、导出样例、截图、仓库横幅
 ```
 
-代码规模：56 个 Java 文件、约 12,200 行，`minSdk 26` / `targetSdk 36`，包名 `com.batteryscope.app`，APK 503 KB。
+代码规模：57 个 Java 文件、约 12,600 行，`minSdk 26` / `targetSdk 36`，包名 `com.batteryscope.app`，APK 507 KB。
 
 ## 已知限制
 
