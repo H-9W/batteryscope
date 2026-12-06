@@ -17,6 +17,18 @@ public class Snap {
     public boolean screenOn;
     public String topPkg;
 
+    // 多核验证：保留每一路原始读数，避免被后读的通道相互覆盖
+    // A 框架服务：BatteryManager CURRENT_NOW × 系统上报电压
+    public int fwVoltMv;
+    public int fwCurUa;
+    public int fwPowerMw;
+    /** A 路的框架电荷计数器（BatteryManager.CHARGE_COUNTER），框架电流失真时用它做积分 */
+    public long fwCcUah;
+    // B 系统节点：sysfs current_now × voltage_now（需要 Root）
+    public int sysVoltMv;
+    public int sysCurUa;
+    public int sysPowerMw;
+
     // 仅在激活（Root）时通过 sysfs 读取
     public long fullUah;
     public long designUah;

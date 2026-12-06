@@ -106,8 +106,8 @@ public class MonitorService extends Service {
             next += sec * 1000L;
             try {
                 long now0 = System.currentTimeMillis();
-                // 深度读取（sysfs 明细）按时间节流到 60 秒一次，保证高频采样的时间精度
-                boolean deep = Shell.active() && (now0 - lastDeep > 60000L);
+                // 深度读取（sysfs 明细）按时间节流；有实时流时明细已由流补齐，不必再起进程
+                boolean deep = Shell.active() && (now0 - lastDeep > 300000L);
                 if (deep) lastDeep = now0;
                 Snap s = reader.read(deep);
                 last = s;
@@ -121,8 +121,13 @@ public class MonitorService extends Service {
                 }
 
                 boolean active = Shell.active();
-                if (active && now - lastStats > 10 * 60 * 1000L) {
-                    StatsEngine.updateNow();
+                // 归因节奏跟随采样间隔，但给 batterystats 的 dump 留 5 秒冷却：
+                // 一次 dump 要 200~400ms 系统 CPU，1 秒一次会把 system_server 顶到 30%，
+                // 反而造成掉帧和额外耗电；采样本身仍然是 1 秒一条，不受影响
+                long gap = Math.max(1000L, sec * 1000L);
+                long statsGap = Math.max(5000L, gap);
+                if (active && now - lastStats >= statsGap) {
+                    StatsEngine.requestUpdate();
                     lastStats = now;
                 }
                 if (!active && now - Shell.lastDetect() > 30 * 60 * 1000L) {

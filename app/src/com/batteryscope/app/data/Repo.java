@@ -50,26 +50,120 @@ public class Repo {
 
     // -------------------------------------------------------------- 采样写入
 
+    private static final Object INSERT_LOCK = new Object();
+    private int insertsSincePruge = 0;
+
+    /**
+     * 写一条采样，并顺手把 day_stat / hour_stat 增量累加（同一事务，只落一次盘）。
+     * 这样日汇总和小时分布永远是最新的，读的时候不用扫 30 天原始数据。
+     */
     public void insert(Snap s) {
-        SQLiteDatabase db = helper.getWritableDatabase();
-        ContentValues v = new ContentValues();
-        v.put("ts", s.ts);
-        v.put("level", s.level);
-        v.put("volt", s.voltMv);
-        v.put("cur", s.curUa);
-        v.put("temp", s.tempTenth);
-        v.put("cc", s.ccUah);
-        v.put("pw", s.powerMw);
-        v.put("chg", s.charging ? 1 : 0);
-        v.put("scr", s.screenOn ? 1 : 0);
-        v.put("pkg", s.topPkg);
-        db.insertWithOnConflict("sample", null, v, SQLiteDatabase.CONFLICT_REPLACE);
-        pruneOld(db);
+        synchronized (INSERT_LOCK) {
+            SQLiteDatabase db = helper.getWritableDatabase();
+            Snap prev = lastSample();
+            db.beginTransaction();
+            try {
+                ContentValues v = new ContentValues();
+                v.put("ts", s.ts);
+                v.put("level", s.level);
+                v.put("volt", s.voltMv);
+                v.put("cur", s.curUa);
+                v.put("temp", s.tempTenth);
+                v.put("cc", s.ccUah);
+                v.put("pw", s.powerMw);
+                v.put("chg", s.charging ? 1 : 0);
+                v.put("scr", s.screenOn ? 1 : 0);
+                v.put("pkg", s.topPkg);
+                db.insertWithOnConflict("sample", null, v, SQLiteDatabase.CONFLICT_REPLACE);
+                accumulate(db, prev, s);
+                if (++insertsSincePruge >= 240) {
+                    insertsSincePruge = 0;
+                    pruneOld(db);
+                }
+                db.setTransactionSuccessful();
+            } catch (Throwable ignored) {
+            } finally {
+                db.endTransaction();
+            }
+        }
     }
 
+    /** 差一帧的损耗累加：优先电荷计数器差值，退回电流积分；充电时段不累计 */
+    private void accumulate(SQLiteDatabase db, Snap prev, Snap cur) {
+        if (prev == null || cur == null) return;
+        long dt = cur.ts - prev.ts;
+        if (dt <= 0 || dt > 2L * 3600 * 1000) return;
+        double d;
+        if (prev.ccUah > 0 && cur.ccUah > 0) {
+            d = (prev.ccUah - cur.ccUah) / 1000.0;
+        } else {
+            d = Math.abs(cur.curUa) * (dt / 1000.0) / 3.6e6;
+        }
+        if (cur.charging || prev.charging || d <= 0 || d > 5000) d = 0;
+
+        java.time.LocalDateTime t = java.time.LocalDateTime.ofInstant(
+                java.time.Instant.ofEpochMilli(cur.ts), ZoneId.systemDefault());
+        String day = t.toLocalDate().toString();
+        int hour = t.getHour();
+
+        Cursor c = db.rawQuery("SELECT mah,samples FROM hour_stat WHERE day=? AND hour=?",
+                new String[]{day, String.valueOf(hour)});
+        double hm = 0;
+        long hs = 0;
+        if (c.moveToFirst()) {
+            hm = c.getDouble(0);
+            hs = c.getLong(1);
+        }
+        c.close();
+        ContentValues hv = new ContentValues();
+        hv.put("day", day);
+        hv.put("hour", hour);
+        hv.put("mah", hm + d);
+        hv.put("samples", hs + 1);
+        db.insertWithOnConflict("hour_stat", null, hv, SQLiteDatabase.CONFLICT_REPLACE);
+
+        Cursor d2 = db.rawQuery("SELECT mah,pct_start,pct_end,samples FROM day_stat WHERE day=?",
+                new String[]{day});
+        double dm = 0, ps = -1, pe = 0;
+        long ds = 0;
+        if (d2.moveToFirst()) {
+            dm = d2.getDouble(0);
+            ps = d2.getDouble(1);
+            pe = d2.getDouble(2);
+            ds = d2.getLong(3);
+        }
+        d2.close();
+        if (ps < 0) ps = prev.levelPct();
+        ContentValues dv = new ContentValues();
+        dv.put("day", day);
+        dv.put("mah", dm + d);
+        dv.put("pct_start", ps);
+        dv.put("pct_end", cur.levelPct());
+        dv.put("samples", ds + 1);
+        dv.put("updated", cur.ts);
+        db.insertWithOnConflict("day_stat", null, dv, SQLiteDatabase.CONFLICT_REPLACE);
+    }
+
+    /** 原始采样保留期：高频采样只留 48 小时，日汇总由 day_stat 长期保留 */
     private void pruneOld(SQLiteDatabase db) {
-        long cut = System.currentTimeMillis() - 95L * 24 * 3600 * 1000;
+        long keepMs = com.batteryscope.app.Prefs.interval() <= 5
+                ? 48L * 3600 * 1000
+                : 95L * 24 * 3600 * 1000;
+        long cut = System.currentTimeMillis() - keepMs;
         db.delete("sample", "ts < ?", new String[]{String.valueOf(cut)});
+    }
+
+    /** 批量写库用：把多次写包进一个事务，只落一次盘 */
+    public void runInTransaction(Runnable r) {
+        SQLiteDatabase db = helper.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            r.run();
+            db.setTransactionSuccessful();
+        } catch (Throwable ignored) {
+        } finally {
+            db.endTransaction();
+        }
     }
 
     public Snap lastSample() {
@@ -110,6 +204,18 @@ public class Repo {
         return out;
     }
 
+    /** 取最近的 limit 条（倒序），导出报告要的是"最新"而不是"最早" */
+    public List<Snap> samplesDesc(long from, long to, int limit) {
+        List<Snap> out = new ArrayList<>();
+        SQLiteDatabase db = helper.getReadableDatabase();
+        Cursor c = db.rawQuery("SELECT ts,level,volt,cur,temp,cc,pw,chg,scr,pkg FROM sample " +
+                "WHERE ts>=? AND ts<=? ORDER BY ts DESC LIMIT " + limit, new String[]{
+                String.valueOf(from), String.valueOf(to)});
+        while (c.moveToNext()) out.add(read(c));
+        c.close();
+        return out;
+    }
+
     // ------------------------------------------------------------ 天/小时聚合
 
     public static String dayString(LocalDate d) {
@@ -124,8 +230,40 @@ public class Repo {
         DayBar b = new DayBar();
         b.day = dayString(date);
         b.start = dayStart(date);
+        if (loadDayStat(b, b.day)) return b;
+        return dayBarFromRaw(date, b);
+    }
+
+    /** 从增量统计表读（1.0.3 之后的数据都走这里，O(24) 而不是 O(86400)） */
+    private boolean loadDayStat(DayBar b, String day) {
+        SQLiteDatabase db = helper.getReadableDatabase();
+        Cursor c = db.rawQuery("SELECT mah,pct_start,pct_end,samples FROM day_stat WHERE day=?",
+                new String[]{day});
+        boolean ok = false;
+        if (c.moveToFirst()) {
+            b.mah = c.getDouble(0);
+            b.pctStart = c.getDouble(1);
+            b.pctEnd = c.getDouble(2);
+            b.samples = c.getInt(3);
+            ok = true;
+        }
+        c.close();
+        if (!ok) return false;
+        Cursor h = db.rawQuery("SELECT hour,SUM(mah) FROM hour_stat WHERE day=? GROUP BY hour",
+                new String[]{day});
+        while (h.moveToNext()) {
+            int hr = h.getInt(0);
+            if (hr >= 0 && hr < 24) b.hours[hr] = h.getDouble(1);
+        }
+        h.close();
+        return true;
+    }
+
+    /** 老数据（升级前没有 day_stat）退回扫原始采样表 */
+    private DayBar dayBarFromRaw(LocalDate date, DayBar b) {
         long end = dayStart(date.plusDays(1));
-        List<Snap> list = samples(b.start, end - 1, 1440 * 2);
+        int perDay = (int) Math.min(20000, 86400L / Math.max(1, com.batteryscope.app.Prefs.interval()) + 64L);
+        List<Snap> list = samples(b.start, end - 1, perDay);
         b.samples = list.size();
         double mah = 0;
         Snap prev = null;
@@ -284,5 +422,7 @@ public class Repo {
         db.delete("drain_daily", null, null);
         db.delete("comp_daily", null, null);
         db.delete("uid_cum", null, null);
+        db.delete("day_stat", null, null);
+        db.delete("hour_stat", null, null);
     }
 }

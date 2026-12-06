@@ -13,6 +13,7 @@ public final class Prefs {
     public static final String K_OVERLAY = "overlay";        // 悬浮胶囊
     public static final String K_MODE = "shell_mode";        // auto / root / shizuku
     public static final String K_SERVICE = "service_on";
+    public static final String K_MULTICORE = "multi_core";   // 多核验证（默认开）
     public static final String K_LAST_STATS = "last_stats";  // 上次解析 batterystats 的毫秒
 
     private Prefs() {
@@ -68,6 +69,15 @@ public final class Prefs {
 
     public static void serviceOn(boolean v) {
         sp.edit().putBoolean(K_SERVICE, v).apply();
+    }
+
+    /** 多核验证默认开启，进入应用即生效 */
+    public static boolean multiCore() {
+        return sp.getBoolean(K_MULTICORE, true);
+    }
+
+    public static void multiCore(boolean v) {
+        sp.edit().putBoolean(K_MULTICORE, v).apply();
     }
 
     public static long lastStats() {

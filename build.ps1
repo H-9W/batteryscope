@@ -15,7 +15,8 @@ $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME }
        else { 'C:\Users\Y\AppData\Local\Android\Sdk' }
 $bt = Join-Path $sdk 'build-tools\36.0.0'
 $platform = Join-Path $sdk 'platforms\android-36\android.jar'
-$version = '1.0.0'
+$version = '1.0.3'
+$versionCode = '4'
 $apkName = "电量检测系统-$version.apk"
 
 function Step($name) { Write-Host "==> $name" -ForegroundColor Cyan }
@@ -58,7 +59,7 @@ $flat = Get-ChildItem -LiteralPath $flatDir -Recurse -Filter *.flat | ForEach-Ob
 $linkArgs = @('link', '-o', "$out\base.apk", '-I', $platform,
     '--manifest', "$app\AndroidManifest.xml", '--java', $gen,
     '--min-sdk-version', '26', '--target-sdk-version', '36',
-    '--version-code', '1', '--version-name', $version, '--auto-add-overlay') + $flat
+    '--version-code', $versionCode, '--version-name', $version, '--auto-add-overlay') + $flat
 & "$bt\aapt2.exe" @linkArgs
 Check $LASTEXITCODE 'aapt2 link'
 
@@ -66,7 +67,9 @@ Check $LASTEXITCODE 'aapt2 link'
 Step 'javac'
 $src = @(Get-ChildItem -LiteralPath "$app\src" -Recurse -Filter *.java) +
        @(Get-ChildItem -LiteralPath $gen -Recurse -Filter *.java)
-$cp = "$libs\api-classes.jar;$libs\provider-classes.jar"
+$jars = @("$libs\api-classes.jar", "$libs\provider-classes.jar",
+          "$libs\aidl-classes.jar", "$libs\shared-classes.jar")
+$cp = $jars -join ';'
 & javac -encoding UTF-8 -source 8 -target 8 -nowarn -Xlint:-options `
     -bootclasspath $platform -classpath $cp -d $classes $src.FullName
 Check $LASTEXITCODE 'javac'
@@ -77,7 +80,7 @@ $classesJar = Join-Path $out 'classes.jar'
 & jar cf $classesJar -C $classes .
 Check $LASTEXITCODE 'jar'
 & java -cp "$bt\lib\d8.jar" com.android.tools.r8.D8 --min-api 26 --lib $platform `
-    --output $dexDir $classesJar "$libs\api-classes.jar" "$libs\provider-classes.jar"
+    --output $dexDir $classesJar @jars
 Check $LASTEXITCODE 'd8'
 
 # ---------------------------------------------------------------- 5. 组装

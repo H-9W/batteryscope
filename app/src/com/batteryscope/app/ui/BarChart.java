@@ -27,6 +27,9 @@ public class BarChart extends View {
     private final Paint txt = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint base = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF r = new RectF();
+    private Shader barSh, hiSh;
+    private float shTop = -1, shBottom = -1;
+    private int shColor = 0;
 
     public BarChart(Context c) {
         super(c);
@@ -73,10 +76,17 @@ public class BarChart extends View {
         float bw = (w - gap * (n - 1)) / n;
         float minBar = Ui.dpf(3);
 
-        bar.setShader(new LinearGradient(0, top, 0, bottom,
-                C.withAlpha(color, 0.95f), C.withAlpha(color, 0.35f), Shader.TileMode.CLAMP));
-        barHi.setShader(new LinearGradient(0, top, 0, bottom,
-                C.mix(color, 0xFFFFFFFF, 0.35f), color, Shader.TileMode.CLAMP));
+        if (barSh == null || shTop != top || shBottom != bottom || shColor != color) {
+            shTop = top;
+            shBottom = bottom;
+            shColor = color;
+            barSh = new LinearGradient(0, top, 0, bottom,
+                    C.withAlpha(color, 0.95f), C.withAlpha(color, 0.35f), Shader.TileMode.CLAMP);
+            hiSh = new LinearGradient(0, top, 0, bottom,
+                    C.mix(color, 0xFFFFFFFF, 0.35f), color, Shader.TileMode.CLAMP);
+        }
+        bar.setShader(barSh);
+        barHi.setShader(hiSh);
 
         c.drawLine(0, bottom, w, bottom, base);
 

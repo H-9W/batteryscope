@@ -89,10 +89,7 @@ public class BsParser {
     }
 
     public String pkgOf(int uid) {
-        String p = uidPkg.get(uid);
-        if (p == null) {
-            p = uidPkg.get(uid / 100); // 部分设备以 appid 记录
-        }
-        return p;
+        // 共享 UID 会有多个包名，这里只作为提示；界面会用 PackageManager 再校正主包
+        return uidPkg.get(uid);
     }
 }

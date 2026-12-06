@@ -9,8 +9,12 @@ import android.widget.TextView;
 
 import com.batteryscope.app.C;
 import com.batteryscope.app.Fmt;
+import com.batteryscope.app.Prefs;
 import com.batteryscope.app.Ui;
+import com.batteryscope.app.core.LiveStream;
 import com.batteryscope.app.core.Shell;
+import com.batteryscope.app.data.BatteryReader;
+import com.batteryscope.app.data.PowerVerify;
 import com.batteryscope.app.data.Repo;
 import com.batteryscope.app.data.Snap;
 
@@ -29,6 +33,13 @@ public class DashboardPage extends Page {
     private LinearLayout rankBox;
     private LinearLayout sourceBox;
 
+    // 多核验证卡
+    private GlassCard verifyCard;
+    private TextView verifyStatus, verifyConsensus, verifyConfidence, verifyPairs, verifyNote;
+    private final TextView[] verifyValue = new TextView[3];
+    private final TextView[] verifyDev = new TextView[3];
+    private final TextView[] verifyTag = new TextView[3];
+
     private long lastAgg = 0;
     private int lastLevel = -1;
 
@@ -42,6 +53,7 @@ public class DashboardPage extends Page {
 
         // ---------------- 主卡：环形电量 + 三项实时指标
         GlassCard hero = card(30, 18);
+        hero.blur(false);
         hero.strong(true);
         LinearLayout hr = Ui.row(ctx);
         hr.setGravity(Gravity.CENTER_VERTICAL);
@@ -71,10 +83,12 @@ public class DashboardPage extends Page {
         st.addView(tvRemain);
         hero.addView(st);
         add(hero, 0);
+        buildVerifyCard();
 
         // ---------------- 今日损耗
         section("今日损耗", LocalDate.now().toString().substring(5));
         GlassCard today = card(26, 18);
+        today.blur(false);
         LinearLayout tr = Ui.row(ctx);
         LinearLayout left = Ui.column(ctx);
         tvMah = Ui.value(ctx, "0 mAh", 34);
@@ -120,6 +134,7 @@ public class DashboardPage extends Page {
         // ---------------- 耗电排行预览
         section("耗电排行", "查看全部 ›");
         final GlassCard rank = card(26, 16);
+        rank.blur(false);
         rankBox = Ui.column(ctx);
         rank.addView(rankBox);
         rank.setOnClickListener(new View.OnClickListener() {
@@ -150,6 +165,7 @@ public class DashboardPage extends Page {
         LinearLayout r = Ui.row(ctx);
         r.setPadding(0, Ui.dp(6), 0, Ui.dp(6));
         TextView l = Ui.tv(ctx, label, 12, Ui.REG, C.text3);
+        l.setPadding(0, 0, Ui.dp(12), 0);
         r.addView(l);
         View f = new View(ctx);
         r.addView(f, Ui.lpw(1));
@@ -182,6 +198,205 @@ public class DashboardPage extends Page {
         return v;
     }
 
+    // ------------------------------------------------------------- 多核验证
+
+    private static final String[] VERIFY_NAMES = {"A 框架服务", "B 系统节点", "C 电荷积分"};
+
+    private void buildVerifyCard() {
+        verifyCard = card(26, 16);
+        verifyCard.blur(false);
+        LinearLayout hr = Ui.row(ctx);
+        hr.addView(Ui.tv(ctx, "多核验证", 14, Ui.SEMI, C.text));
+        hr.addView(new View(ctx), Ui.lpw(1));
+        verifyStatus = Ui.tv(ctx, "采样中", 10.5f, Ui.SEMI, C.text3);
+        verifyStatus.setPadding(Ui.dp(9), Ui.dp(4), Ui.dp(9), Ui.dp(4));
+        verifyStatus.setBackground(Shapes.round(C.withAlpha(C.text3, 0.12f), 11));
+        hr.addView(verifyStatus);
+        verifyCard.addView(hr);
+
+        LinearLayout cr = Ui.row(ctx);
+        cr.setPadding(0, Ui.dp(11), 0, 0);
+        LinearLayout cl = Ui.column(ctx);
+        cl.addView(Ui.tv(ctx, "电池侧功率", 11, Ui.REG, C.text3));
+        verifyConsensus = Ui.value(ctx, "--", 21);
+        cl.addView(verifyConsensus);
+        cr.addView(cl, Ui.lpw(1));
+        verifyConfidence = Ui.tv(ctx, "一致性 --", 11.5f, Ui.REG, C.text3);
+        verifyConfidence.setGravity(Gravity.END);
+        cr.addView(verifyConfidence);
+        verifyCard.addView(cr);
+
+        int[] colors = {C.accent, C.accentAlt, C.green};
+        for (int i = 0; i < 3; i++) {
+            LinearLayout r = Ui.row(ctx);
+            r.setPadding(0, Ui.dp(8), 0, 0);
+            View dot = new View(ctx);
+            dot.setBackground(Shapes.round(colors[i], 3));
+            r.addView(dot, new LinearLayout.LayoutParams(Ui.dp(6), Ui.dp(6)));
+            TextView nm = Ui.tv(ctx, VERIFY_NAMES[i], 11.5f, Ui.REG, C.text2);
+            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            nlp.leftMargin = Ui.dp(7);
+            r.addView(nm, nlp);
+            verifyTag[i] = Ui.tv(ctx, "", 9.5f, Ui.REG, C.text3);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.leftMargin = Ui.dp(5);
+            r.addView(verifyTag[i], tlp);
+            r.addView(new View(ctx), Ui.lpw(1));
+            verifyValue[i] = Ui.tv(ctx, "--", 12, Ui.SEMI, C.text);
+            verifyValue[i].setGravity(Gravity.END);
+            r.addView(verifyValue[i]);
+            verifyDev[i] = Ui.tv(ctx, "--", 10.5f, Ui.REG, C.text3);
+            verifyDev[i].setGravity(Gravity.END);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(Ui.dp(46),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            dlp.leftMargin = Ui.dp(6);
+            r.addView(verifyDev[i], dlp);
+            verifyCard.addView(r);
+        }
+
+        verifyPairs = Ui.tv(ctx, "A↔B --   ·   A↔C --   ·   B↔C --", 10.5f, Ui.REG, C.text3);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = Ui.dp(10);
+        verifyCard.addView(verifyPairs, plp);
+
+        verifyNote = Ui.tv(ctx, "三路独立读数取中位数；偏差越小，当前功率越可信", 10.5f, Ui.REG, C.text3);
+        LinearLayout.LayoutParams nlp2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nlp2.topMargin = Ui.dp(4);
+        verifyCard.addView(verifyNote, nlp2);
+
+        add(verifyCard, 10);
+    }
+
+    private void refreshVerify(Snap s) {
+        if (verifyCard == null) return;
+        boolean on = Prefs.multiCore();
+        int want = on ? View.VISIBLE : View.GONE;
+        if (verifyCard.getVisibility() != want) verifyCard.setVisibility(want);
+        if (!on) return;
+
+        PowerVerify.Result r = PowerVerify.verify(s);
+        int trusted = 0;
+        for (int i = 0; i < 3; i++) {
+            if (r.src[i] == PowerVerify.SRC_DIRECT || r.src[i] == PowerVerify.SRC_INTEG) trusted++;
+        }
+        int color;
+        String label;
+        if (trusted == 0) {
+            color = C.text3;
+            label = r.count > 0 ? "满电静止" : "等待读数";
+        } else if (trusted == 1) {
+            color = C.orange;
+            label = "单路采样";
+        } else {
+            switch (r.level) {
+                case PowerVerify.OK:
+                    color = C.green;
+                    label = trusted >= 3 ? "三路稳定" : "双源一致";
+                    break;
+                case PowerVerify.WARN:
+                    color = C.orange;
+                    label = "轻微偏差";
+                    break;
+                case PowerVerify.BAD:
+                    color = C.red;
+                    label = "偏差偏大";
+                    break;
+                default:
+                    color = C.text3;
+                    label = "采样中";
+            }
+        }
+        if (!label.equals(verifyStatus.getText().toString())) {
+            verifyStatus.setText(label);
+            verifyStatus.setTextColor(color);
+            verifyStatus.setBackground(Shapes.round(C.withAlpha(color, C.dark ? 0.20f : 0.12f), 11));
+        }
+        verifyConsensus.setText(r.count > 0 ? Fmt.power(r.consensus / 1000.0) : "--");
+        if (trusted >= 2) {
+            verifyConfidence.setText("一致性 " + r.confidence + "%");
+            verifyConfidence.setTextColor(r.level == PowerVerify.BAD ? C.orange : C.text3);
+        } else {
+            verifyConfidence.setText("有效源 " + trusted + " / 3");
+            verifyConfidence.setTextColor(C.text3);
+        }
+
+        for (int i = 0; i < 3; i++) {
+            switch (r.src[i]) {
+                case PowerVerify.SRC_DIRECT:
+                    verifyTag[i].setText("直读");
+                    break;
+                case PowerVerify.SRC_INTEG:
+                    verifyTag[i].setText(i == 2
+                            ? (r.windowSec > 0 ? "净值" + r.windowSec + "s" : "净值")
+                            : "积分");
+                    break;
+                case PowerVerify.SRC_IDLE:
+                    verifyTag[i].setText("静止");
+                    break;
+                default:
+                    verifyTag[i].setText("");
+            }
+            if (!Double.isNaN(r.mw[i])) {
+                verifyValue[i].setText(Fmt.power(r.mw[i] / 1000.0));
+                verifyValue[i].setTextColor(C.text);
+                int d = r.dev[i];
+                if (r.src[i] == PowerVerify.SRC_IDLE) {
+                    verifyDev[i].setText("≈0");
+                    verifyDev[i].setTextColor(C.text3);
+                } else if (trusted < 2) {
+                    verifyDev[i].setText("基准");
+                    verifyDev[i].setTextColor(C.text3);
+                } else {
+                    verifyDev[i].setText(d >= 0 ? "Δ" + d + "%" : "--");
+                    // C 路是净值，和瞬时值不按同一把尺判罚，阈值放宽
+                    int g = i == 2 ? 60 : 15;
+                    int o = i == 2 ? 110 : 35;
+                    verifyDev[i].setTextColor(d < 0 ? C.text3
+                            : (d <= g ? C.green : (d <= o ? C.orange : C.red)));
+                }
+            } else {
+                verifyValue[i].setText("--");
+                verifyValue[i].setTextColor(C.text3);
+                String why;
+                if (i == 1) {
+                    why = Shell.mode() == Shell.Mode.ROOT ? "无读数" : "需 Root";
+                } else if (i == 2) {
+                    why = r.cReason == 3 ? (Shell.mode() == Shell.Mode.ROOT ? "累积中" : "需 Root")
+                            : (r.cReason == 2 ? "累积中" : "累积中");
+                } else {
+                    why = "累积中";
+                }
+                verifyDev[i].setText(why);
+                verifyDev[i].setTextColor(C.text3);
+            }
+        }
+
+        verifyPairs.setText("A↔B " + pairText(r.pair[0])
+                + "   ·   A↔C " + pairText(r.pair[1])
+                + "   ·   B↔C " + pairText(r.pair[2]));
+        String note;
+        if (trusted >= 2) {
+            note = "A/B 为瞬时电流（30 秒均值），C 为电荷积分净值"
+                    + (r.windowSec > 0 ? "（最近 " + r.windowSec + " 秒）" : "")
+                    + "；插 USB 涓流时瞬时值会高于净值，属正常现象";
+        } else if (trusted == 1) {
+            note = "正在累积样本：A 路积分与 C 路回归需要 20~60 秒窗口，随后自动三路比对";
+        } else if (r.count > 0) {
+            note = "满电静止：电荷计数器无变化，0 mW 为真实读数";
+        } else {
+            note = "等待首帧读数；B 路需要 Root，A 路需要框架电流或电荷计数器";
+        }
+        verifyNote.setText(note);
+    }
+
+    private String pairText(int pct) {
+        return pct < 0 ? "--" : pct + "%";
+    }
+
     // ------------------------------------------------------------- 刷新
 
     @Override
@@ -193,18 +408,42 @@ public class DashboardPage extends Page {
 
     @Override
     public void onShow() {
+        liveStart();
         refreshLive(true);
         refreshAgg();
     }
 
+    @Override
+    public void onHide() {
+        liveEnd();
+    }
+
+    private boolean liveOn = false;
+
+    private void liveStart() {
+        if (liveOn) return;
+        liveOn = true;
+        LiveStream.acquire(ctx);
+    }
+
+    private void liveEnd() {
+        if (!liveOn) return;
+        liveOn = false;
+        LiveStream.release();
+    }
+
     private void refreshLive(boolean force) {
-        Snap s = reader.read(false);
+        // 优先用后台采样线程的快照，界面线程不做 su 读取，避免切页卡顿
+        Snap s = BatteryReader.latest(9000L);
+        if (s == null) s = reader.read(false);
         int lv = (int) Math.round(s.levelPct());
+        boolean full = s.status == android.os.BatteryManager.BATTERY_STATUS_FULL && lv >= 99;
         String state;
-        if (s.charging) state = s.status == android.os.BatteryManager.BATTERY_STATUS_FULL ? "已充满" : "充电中";
+        if (full) state = "已充满";
+        else if (s.charging || s.plugged) state = "充电中";
         else state = "放电中";
         String remain = eta(s);
-        ring.setData(lv, s.charging, state, remain);
+        ring.setData(lv, s.charging || s.plugged, state, remain);
         tvState.setText(state);
         tvState.setTextColor(s.charging ? C.green : C.accent);
         tvState.setBackground(Shapes.round(C.withAlpha(s.charging ? C.green : C.accent,
@@ -216,20 +455,59 @@ public class DashboardPage extends Page {
         tvPower.setText(Fmt.power(s.watt()));
         tvVolt.setText(Fmt.volt(s.voltMv));
         tvTemp.setText(Fmt.temp(s.tempTenth));
+        // 实时流在跑的时候用最近 3 秒均值，读数比 4 秒快照更贴近"此刻"
+        float livePw = LiveStream.avgPowerMw(3000L);
+        if (livePw > 0) tvPower.setText(Fmt.power(livePw / 1000.0));
+        long liveAt = LiveStream.lastTs();
+        if (System.currentTimeMillis() - liveAt < 6000L) {
+            int lv2 = LiveStream.lastVoltMv();
+            int lt = LiveStream.lastTempTenth();
+            if (lv2 > 0) tvVolt.setText(Fmt.volt(lv2));
+            if (lt > 0) tvTemp.setText(Fmt.temp(lt));
+        }
         lastLevel = lv;
+        refreshVerify(s);
+    }
+
+    /** 紧凑时长：20h28m 这种写法比"20 小时 28 分"窄一半，才塞得进环形表盘 */
+    private String shortDur(long ms) {
+        if (ms <= 0) return "--";
+        long min = Math.round(ms / 60000.0);
+        if (min < 1) min = 1;
+        if (min < 60) return min + "m";
+        long h = min / 60;
+        long m = min % 60;
+        if (h >= 48) return (h / 24) + "天" + (h % 24) + "h";
+        return m == 0 ? h + "h" : h + "h" + m + "m";
     }
 
     private String eta(Snap s) {
         if (s.status == android.os.BatteryManager.BATTERY_STATUS_FULL) return "";
-        if (s.ccUah <= 0 || s.curUa == 0) return "剩余时间 --";
+        // 瞬时电流在这台机型上会正负来回跳，ETA 必须用一分钟均值，否则时间会算出天文数字
         double iua = Math.abs(s.curUa);
+        float live = LiveStream.avgAbsCurUa(60000L);
+        if (live > 0) iua = live;
+        int pct = s.scale > 0 ? Math.round(s.level * 100f / s.scale) : s.level;
+        if (pct >= 100) return "";
         if (s.charging) {
-            double fullUah = s.fullUah > 0 ? s.fullUah : (s.ccUah > 0 ? s.ccUah : 0);
-            double rest = Math.max(0, fullUah - s.ccUah);
-            if (iua < 1000) return "";
-            return "预计 " + Fmt.dur((long) (rest / iua * 3600_000L)) + " 充满";
+            // 有些 ROM 读不到 charge_full_design / charge_full，这时用「当前库仑计数 ÷ 当前百分比」反推满充容量，
+            // 否则满充容量按 charge_counter 兜底会算出 0 剩余，ETA 直接空着
+            double fullUah = s.fullUah;
+            if (fullUah <= 0 && s.ccUah > 0 && pct >= 5) fullUah = s.ccUah * 100.0 / pct;
+            if (fullUah <= 0 || s.ccUah <= 0) return "";
+            double rest = fullUah - s.ccUah;
+            if (rest < 1) return "";
+            if (iua < 500) return "";
+            long ms = (long) (rest / iua * 3600_000L);
+            // 充电末端是涓流，估算会飘到几十小时，超过 30 小时就不值得显示
+            if (ms > 30L * 3600_000L) return "";
+            return "≈" + shortDur(ms) + " 充满";
         }
-        return "预计可用 " + Fmt.dur((long) (s.ccUah / iua * 3600_000L));
+        if (s.ccUah <= 0) return "可用时间 --";
+        if (iua < 500) return "可用时间 --";
+        long ms = (long) (s.ccUah / iua * 3600_000L);
+        if (ms <= 0 || ms > 200L * 3600_000L) return "可用时间 --";
+        return "≈" + shortDur(ms) + " 可用";
     }
 
     private void refreshAgg() {
@@ -307,14 +585,15 @@ public class DashboardPage extends Page {
                     ViewGroup.LayoutParams.WRAP_CONTENT));
 
             android.widget.ImageView iv = new android.widget.ImageView(ctx);
-            iv.setImageBitmap(IconLoader.icon(ctx, d.pkg, Ui.dp(30)));
+            IconLoader.into(iv, d.uid, d.pkg, Ui.dp(30));
+            iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(Ui.dp(30), Ui.dp(30));
             ilp.leftMargin = Ui.dp(6);
             r.addView(iv, ilp);
 
             LinearLayout mid = Ui.column(ctx);
             mid.setPadding(Ui.dp(10), 0, Ui.dp(10), 0);
-            TextView name = Ui.tv(ctx, IconLoader.label(ctx, d.pkg), 13.5f, Ui.SEMI, C.text);
+            TextView name = Ui.tv(ctx, IconLoader.label(ctx, d.uid, d.pkg), 13.5f, Ui.SEMI, C.text);
             name.setMaxLines(1);
             name.setEllipsize(android.text.TextUtils.TruncateAt.END);
             mid.addView(name);

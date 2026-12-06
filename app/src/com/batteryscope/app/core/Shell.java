@@ -53,6 +53,7 @@ public final class Shell {
         if (preferShizuku && testShizuku()) {
             mode = Mode.SHIZUKU;
             note = "Shizuku 通道已连接";
+            probeSysDir();
             return;
         }
         if (testRoot()) {
@@ -64,6 +65,7 @@ public final class Shell {
         if (testShizuku()) {
             mode = Mode.SHIZUKU;
             note = "Shizuku 通道已连接";
+            probeSysDir();
             return;
         }
         mode = Mode.NONE;
@@ -85,6 +87,31 @@ public final class Shell {
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    /** 系统里是否真的有 su（有 su 但拿不到 uid=0，说明只是没授权） */
+    public static boolean hasSuBinary() {
+        String[] paths = {"/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su",
+                "/debug_ramdisk/su", "/data/adb/ksu/bin/su", "/data/adb/ap/bin/su"};
+        for (String p : paths) {
+            try {
+                if (new java.io.File(p).exists()) return true;
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    /** 是否刷过 Root（KernelSU / SukiSU / Magisk / APatch 的后台目录存在） */
+    public static boolean hasRootBackend() {
+        String[] dirs = {"/data/adb/ksu", "/data/adb/magisk", "/data/adb/ap", "/data/adb/sukisu"};
+        for (String p : dirs) {
+            try {
+                if (new java.io.File(p).exists()) return true;
+            } catch (Throwable ignored) {
+            }
+        }
+        return hasSuBinary();
     }
 
     private static String runRaw(String[] argv, int timeoutMs) throws IOException {
@@ -171,7 +198,7 @@ public final class Shell {
         }
     }
 
-    /** 取系统服务 binder 的 dumpsys 输出（Shizuku 通道） */
+    /** 取系统服务 binder 的 dumpsys 输出（Shizuku 通道，binder 直调） */
     public static String shizukuDump(String service, String[] args, int timeoutMs) {
         ParcelFileDescriptor[] pipe = null;
         try {
@@ -214,6 +241,48 @@ public final class Shell {
         }
     }
 
+    /**
+     * Shizuku 通道执行只读命令（1.0.3 新增）。
+     * 走 Shizuku 服务 fork 出的 sh 进程，可以直接用管道 / grep 只取需要的行，
+     * 比 binder.dump() 把整份服务输出序列化进内存便宜一个数量级。
+     */
+    public static String shizukuExec(String script, int timeoutMs) {
+        Process p = null;
+        try {
+            p = ShizukuBridge.newProcess(new String[]{"/system/bin/sh", "-c", script});
+            if (p == null) return null;
+            final ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            final InputStream es = p.getErrorStream();
+            Thread errEater = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    drain(es, bos, 4096);
+                }
+            });
+            errEater.setDaemon(true);
+            errEater.start();
+            drain(p.getInputStream(), bos, 8 * 1024 * 1024);
+            if (!waitQuiet(p, timeoutMs)) p.destroy();
+            try {
+                errEater.join(1200);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+            return bos.toString("UTF-8");
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            destroyQuiet(p);
+        }
+    }
+
+    private static void destroyQuiet(Process p) {
+        try {
+            if (p != null) p.destroy();
+        } catch (Throwable ignored) {
+        }
+    }
+
     // -------------------------------------------------------------- 统一入口
 
     /** 等价于 dumpsys <service> <args...> */
@@ -226,6 +295,13 @@ public final class Shell {
             return rootExec(sb.toString(), timeoutMs);
         }
         if (mode == Mode.SHIZUKU) {
+            StringBuilder sb = new StringBuilder("dumpsys ").append(service);
+            if (args != null) {
+                for (String a : args) sb.append(' ').append(a);
+            }
+            // 先用 Shizuku 远程进程跑完整命令（能拿到 dumpsys 的完整输出），失败再退回 binder dump
+            String out = shizukuExec(sb.toString() + " 2>&1", timeoutMs);
+            if (out != null && out.length() > 8) return out;
             return shizukuDump(service, args, timeoutMs);
         }
         return null;
@@ -233,10 +309,14 @@ public final class Shell {
 
     /** 供应用排行使用的 batterystats CSV（只取需要的行） */
     public static String batteryStatsCsv(int timeoutMs) {
+        String inner = "dumpsys batterystats -c | grep -E ',(l,pwi,uid|i,uid),'";
         if (mode == Mode.ROOT) {
-            return rootExec("dumpsys batterystats -c | grep -E ',(l,pwi,uid|i,uid),' ; echo __END__", timeoutMs);
+            return rootExec(inner + " ; echo __END__", timeoutMs);
         }
         if (mode == Mode.SHIZUKU) {
+            // 远程进程里直接 grep，只回传几十行，不再把整份 dumpsys 塞进客户端内存
+            String out = shizukuExec(inner + " ; echo __END__", timeoutMs);
+            if (out != null && out.length() > 16) return out;
             return shizukuDump("batterystats", new String[]{"-c"}, timeoutMs);
         }
         return null;
@@ -245,12 +325,12 @@ public final class Shell {
     // ------------------------------------------------------------ sysfs 探测
 
     public static void probeSysDir() {
-        if (mode != Mode.ROOT) return;
-        String out = rootExec(
-                "for d in /sys/class/power_supply/battery /sys/class/power_supply/bms " +
-                        "/sys/class/power_supply/primary /sys/class/power_supply/Battery " +
-                        "/sys/class/power_supply/maxfg; do " +
-                        "if [ -r $d/voltage_now ] || [ -r $d/capacity ]; then echo \"DIR=$d\"; break; fi; done", 4000);
+        if (mode == Mode.NONE) return;
+        String cmd = "for d in /sys/class/power_supply/battery /sys/class/power_supply/bms " +
+                "/sys/class/power_supply/primary /sys/class/power_supply/Battery " +
+                "/sys/class/power_supply/maxfg; do " +
+                "if [ -r $d/voltage_now ] || [ -r $d/capacity ]; then echo \"DIR=$d\"; break; fi; done";
+        String out = mode == Mode.ROOT ? rootExec(cmd, 4000) : shizukuExec(cmd, 4000);
         if (out != null) {
             String line = out.trim();
             int i = line.indexOf("DIR=");
@@ -261,15 +341,15 @@ public final class Shell {
         }
     }
 
-    /** 批量读取电池节点（一次 su 调用，避免频繁拉起 su） */
+    /** 批量读取电池节点（一次 su / 一次远程进程，避免频繁拉起进程） */
     public static SysData readSysfs() {
         SysData sd = new SysData();
-        if (mode != Mode.ROOT) return sd;
+        if (mode == Mode.NONE) return sd;
         String cmd = "D=" + sysDir + "; " +
                 "for k in status voltage_now current_now temp charge_counter charge_full " +
                 "charge_full_design cycle_count capacity health capacity_level; do " +
                 "printf '%s=%s\\n' \"$k\" \"$(cat $D/$k 2>/dev/null)\"; done";
-        String out = rootExec(cmd, 5000);
+        String out = mode == Mode.ROOT ? rootExec(cmd, 5000) : shizukuExec(cmd, 5000);
         if (out == null || out.length() == 0) return sd;
         String[] lines = out.split("\n");
         for (String line : lines) {
@@ -324,6 +404,35 @@ public final class Shell {
         public int capacity;
         public String status;
         public String health;
+    }
+
+    // ------------------------------------------------------- 慢变量缓存（健康度/设计容量/循环）
+
+    private static volatile SysData detailCache;
+    private static volatile long detailAt = 0;
+
+    /**
+     * 满充容量 / 设计容量 / 循环次数这类慢变量，10 分钟读一次就够，
+     * 没必要每 5 秒为它们再起一个进程。
+     */
+    public static synchronized SysData readSysfsDetail() {
+        long now = System.currentTimeMillis();
+        SysData cache = detailCache;
+        if (cache != null && now - detailAt < 10 * 60 * 1000L) return cache;
+        SysData d = readSysfs();
+        if (d.ok) {
+            detailCache = d;
+            detailAt = now;
+        }
+        return d;
+    }
+
+    /** 只取已经缓存好的慢变量，绝不阻塞（UI 线程可以放心调） */
+    public static SysData peekSysfsDetail() {
+        SysData cache = detailCache;
+        if (cache == null) return null;
+        if (System.currentTimeMillis() - detailAt > 30 * 60 * 1000L) return cache;
+        return cache;
     }
 
     public static List<String> splitLines(String s) {

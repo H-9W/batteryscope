@@ -8,7 +8,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.CompoundButton;
 import android.widget.LinearLayout;
-import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 
@@ -24,6 +23,7 @@ public class SettingsPage extends Page {
     private LinearLayout actBox;
     private LinearLayout dataBox;
     private TextView blurVal;
+    private Slide blurSlide;
 
     private static final String[] INTERVALS = {"1 秒", "5 秒", "10 秒", "1 分钟"};
     private static final int[] INTERVAL_SEC = {1, 5, 10, 60};
@@ -77,27 +77,25 @@ public class SettingsPage extends Page {
         br.addView(blurVal);
         app.addView(br);
 
-        SeekBar sb = new SeekBar(ctx);
-        sb.setMax(100);
-        sb.setProgress(Prefs.blur());
-        sb.setPadding(0, Ui.dp(6), 0, 0);
-        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+        // 自绘滑杆：原生 SeekBar 的 thumb 在 0% / 100% 会被控件边界裁掉一半
+        blurSlide = new Slide(ctx);
+        blurSlide.max(100).listener(new Slide.Listener() {
             @Override
-            public void onProgressChanged(SeekBar seekBar, int p, boolean fromUser) {
-                blurVal.setText(p + "%");
+            public void onProgress(int value, boolean fromUser) {
+                blurVal.setText(value + "%");
             }
 
             @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {
-            }
-
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {
-                Prefs.blur(seekBar.getProgress());
+            public void onCommit(int value) {
+                Prefs.blur(value);
                 host.refreshBackdrop();
             }
         });
-        app.addView(sb);
+        blurSlide.setProgress(Prefs.blur(), false);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(40));
+        slp.topMargin = Ui.dp(2);
+        app.addView(blurSlide, slp);
 
         app.addView(divider());
 
@@ -117,6 +115,28 @@ public class SettingsPage extends Page {
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(40));
         tlp.topMargin = Ui.dp(8);
         app.addView(tc, tlp);
+
+        app.addView(divider());
+
+        LinearLayout mr = Ui.row(ctx);
+        LinearLayout mc = Ui.column(ctx);
+        mc.addView(Ui.tv(ctx, "多核验证", 13, Ui.SEMI, C.text));
+        TextView msub = Ui.tv(ctx, "框架 / 节点 / 电荷积分三路功率交叉校验", 11.5f, Ui.REG, C.text3);
+        mc.addView(msub);
+        mr.addView(mc, Ui.lpw(1));
+        Switch msw = new Switch(ctx);
+        msw.setChecked(Prefs.multiCore());
+        msw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton b, boolean v) {
+                Prefs.multiCore(v);
+                host.refreshDashboard();
+                android.widget.Toast.makeText(ctx, v ? "多核验证已开启" : "多核验证已关闭",
+                        android.widget.Toast.LENGTH_SHORT).show();
+            }
+        });
+        mr.addView(msw);
+        app.addView(mr);
 
         app.addView(divider());
 
@@ -162,10 +182,10 @@ public class SettingsPage extends Page {
         dataBox = Ui.column(ctx);
         dc.addView(dataBox);
         LinearLayout btns = Ui.row(ctx);
-        TextView exp = smallButton("导出 CSV", true, new Runnable() {
+        TextView exp = smallButton("导出 HTML", true, new Runnable() {
             @Override
             public void run() {
-                host.exportCsv();
+                host.exportHtml();
             }
         });
         TextView clr = smallButton("清空数据", false, new Runnable() {
@@ -183,6 +203,13 @@ public class SettingsPage extends Page {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         bpl.topMargin = Ui.dp(8);
         dc.addView(btns, bpl);
+        TextView expHint = Ui.tv(ctx, "导出为单个 HTML 文件，保存在「下载/电量检测导出/」文件夹，"
+                + "浏览器直接打开即可查看全部图表", 11.5f, Ui.REG, C.text3);
+        expHint.setLineSpacing(Ui.dpf(3), 1f);
+        LinearLayout.LayoutParams ehlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ehlp.topMargin = Ui.dp(7);
+        dc.addView(expHint, ehlp);
         add(dc, 0);
 
         // ---------------- 口径说明
@@ -191,10 +218,10 @@ public class SettingsPage extends Page {
         TextView s1 = Ui.tv(ctx, "· 损耗量：优先取电荷计数器（charge_counter）差值的绝对值；"
                 + "无该节点时按电流积分累加。\n"
                 + "· 实时功率：电压 × 电流，按充放电状态展示，充电时符号为负。\n"
-                + "· 应用排行：读取系统 batterystats 中按 UID 的估算耗电，每 10 分钟做一次差分，"
-                + "按日累积；1/7/15/30 天为窗口求和。\n"
+                + "· 应用排行：读取系统 batterystats 中按 UID 的估算耗电，归因节奏跟随采样间隔"
+                + "（1 秒间隔约 5 秒差分一次，采样仍每秒一条），按日累积；1/7/15/30 天为窗口求和。\n"
                 + "· 组件占比：屏幕、处理器、待机、无线（Wi-Fi+数据）来自同一份系统数据。\n"
-                + "· 电池健康：满充容量 / 设计容量，需要 Root 读取 sysfs。\n"
+                + "· 电池健康：满充容量 / 设计容量，需要 Root 或 Shizuku 读取 sysfs。\n"
                 + "· 所有命令均为只读（dumpsys / cat），不修改系统任何设置。", 12, Ui.REG, C.text2);
         s1.setLineSpacing(Ui.dpf(5), 1f);
         sc.addView(s1);
@@ -206,21 +233,22 @@ public class SettingsPage extends Page {
         ac.addView(infoRow("应用", Ui.value(ctx, "电量检测系统 " + com.batteryscope.app.Version.NAME, 13)));
         ac.addView(infoRow("版本", Ui.value(ctx, com.batteryscope.app.Version.TAG
                 + "（versionCode " + com.batteryscope.app.Version.CODE + "）", 13)));
-        ac.addView(infoRow("更新时间", Ui.value(ctx, com.batteryscope.app.Version.DATE, 13)));
         ac.addView(infoRow("包名", Ui.value(ctx, "com.batteryscope.app", 13)));
         ac.addView(infoRow("通道", Ui.value(ctx, Shell.mode() == Shell.Mode.ROOT ? "Root"
                 : (Shell.mode() == Shell.Mode.SHIZUKU ? "Shizuku" : "未激活"), 13)));
         add(ac, 0);
 
-        // ---------------- 版本历史
-        section("版本历史", null);
+        // ---------------- 版本更新（只展示当前版本）
+        section("版本更新", null);
         GlassCard hc = card(24, 16);
         LinearLayout vh = Ui.row(ctx);
         TextView vtag = Ui.tv(ctx, com.batteryscope.app.Version.TAG, 15, Ui.SEMI, C.text);
         vh.addView(vtag);
         vh.addView(new View(ctx), Ui.lpw(1));
-        TextView vdate = Ui.tv(ctx, com.batteryscope.app.Version.DATE + " 更新", 12, Ui.REG, C.text3);
-        vh.addView(vdate);
+        TextView vnow = Ui.tv(ctx, "当前版本", 11.5f, Ui.SEMI, C.accent);
+        vnow.setPadding(Ui.dp(9), Ui.dp(4), Ui.dp(9), Ui.dp(4));
+        vnow.setBackground(Shapes.round(C.withAlpha(C.accent, C.dark ? 0.22f : 0.10f), 11));
+        vh.addView(vnow);
         hc.addView(vh);
 
         StringBuilder vlog = new StringBuilder();

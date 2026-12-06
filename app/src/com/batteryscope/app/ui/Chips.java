@@ -110,10 +110,12 @@ public class Chips extends View {
         float itemW = (w - margin * 2) / items.length;
         float gap = Ui.dpf(2.5f);
         float cx = margin + itemW * (pos + 0.5f);
-        hiRect.set(cx - itemW * 0.5f + gap, margin + gap,
-                cx + itemW * 0.5f - gap, h - margin - gap);
+        // 高亮块夹在轨道内：首项/末项的高亮左右都留 gap，不会被裁掉或压到描边上
+        float halfW = itemW * 0.5f - gap;
+        float left = Ui.clamp(cx - halfW, margin + gap, w - margin - gap - halfW * 2f);
+        hiRect.set(left, margin + gap, left + halfW * 2f, h - margin - gap);
+        float hr = Math.min(hiRect.height() / 2f, halfW);
         hiFill.setColor(C.withAlpha(C.accent, C.dark ? 0.34f : 0.14f));
-        float hr = hiRect.height() / 2f;
         c.drawRoundRect(hiRect, hr, hr, hiFill);
 
         float cy = h / 2f;

@@ -55,6 +55,10 @@ public abstract class Page extends ScrollView {
     public void onShow() {
     }
 
+    /** 页面被切走时调用（释放实时流等常驻资源，避免后台空跑） */
+    public void onHide() {
+    }
+
     // ------------------------------------------------------------ 布局辅助
 
     protected void header(String title, String sub) {

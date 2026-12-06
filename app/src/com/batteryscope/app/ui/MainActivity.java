@@ -25,13 +25,18 @@ import com.batteryscope.app.C;
 import com.batteryscope.app.Prefs;
 import com.batteryscope.app.Ui;
 import com.batteryscope.app.core.Shell;
+import com.batteryscope.app.core.RootManager;
 import com.batteryscope.app.core.ShizukuBridge;
-import com.batteryscope.app.data.CsvExport;
+import com.batteryscope.app.data.HtmlExport;
 import com.batteryscope.app.svc.MonitorService;
 import com.batteryscope.app.svc.OverlayCapsule;
 
 public class MainActivity extends Activity {
 
+    /** 窗口级容器：换肤时只重建里面的 root，快照蒙层始终挂在这一层，不会被一起拆掉 */
+    private FrameLayout windowRoot;
+    /** 刚跳到 Root 管理器，回来时自动复检一次授权状态 */
+    private boolean pendingRootRecheck;
     private FrameLayout root;
     private FrameLayout content;
     private NavBar nav;
@@ -42,6 +47,10 @@ public class MainActivity extends Activity {
     private int uiGen = 0;
     private int restoreScroll = -1, restoreIndex = -1;
     private final Handler main = new Handler(Looper.getMainLooper());
+
+    private int themeGen = 0;
+    private ImageView veil;
+    private Bitmap veilShot;
 
     private final Runnable ticker = new Runnable() {
         @Override
@@ -56,6 +65,8 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         Ui.init(this);
         C.applyTheme(Prefs.themeMode());
+        windowRoot = new FrameLayout(this);
+        setContentView(windowRoot);
         buildUi();
         applySystemBars();
 
@@ -138,7 +149,15 @@ public class MainActivity extends Activity {
             }
         });
 
-        setContentView(root);
+        if (windowRoot != null) {
+            windowRoot.addView(root, 0, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            // 快照蒙层必须始终压在 root 之上
+            if (veil != null && veil.getParent() == null) {
+                windowRoot.addView(veil, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+        }
     }
 
     private void applyInsets() {
@@ -183,6 +202,10 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------- 页面切换
 
     public void switchTo(int index) {
+        switchTo(index, true);
+    }
+
+    public void switchTo(int index, boolean animate) {
         if (index < 0 || index >= 4) return;
         final Page target = ensurePage(index);
         if (target == null) return;
@@ -196,6 +219,10 @@ public class MainActivity extends Activity {
                 if (p != target) p.setVisibility(View.GONE);
             }
         }
+        // 上一页释放实时流等常驻资源
+        if (cur != index && pages[cur] != null && pages[cur] != target) {
+            pages[cur].onHide();
+        }
 
         int scroll = (restoreIndex == index && restoreScroll >= 0) ? restoreScroll : 0;
         restoreIndex = -1;
@@ -204,10 +231,15 @@ public class MainActivity extends Activity {
         target.setVisibility(View.VISIBLE);
         content.bringChildToFront(target);
         target.scrollTo(0, scroll);
-        target.setAlpha(0f);
-        target.setTranslationY(Ui.dpf(12));
-        target.animate().alpha(1f).translationY(0f).setDuration(220)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+        if (animate) {
+            target.setAlpha(0f);
+            target.setTranslationY(Ui.dpf(12));
+            target.animate().alpha(1f).translationY(0f).setDuration(220)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+        } else {
+            target.setAlpha(1f);
+            target.setTranslationY(0f);
+        }
 
         cur = index;
         nav.setSelected(index, true);
@@ -222,14 +254,14 @@ public class MainActivity extends Activity {
                 if (scrollKeep > 0) target.scrollTo(0, scrollKeep);
                 target.onShow();
             }
-        }, 240);
+        }, animate ? 240 : 60);
         if (scrollKeep > 0) {
             main.postDelayed(new Runnable() {
                 @Override
                 public void run() {
                     if (cur == index) target.scrollTo(0, scrollKeep);
                 }
-            }, 430);
+            }, animate ? 430 : 120);
         }
     }
 
@@ -258,7 +290,7 @@ public class MainActivity extends Activity {
         return p;
     }
 
-    /** 空闲时预建其余页面，之后切页零构建成本 */
+    /** 空闲时预建其余页面，之后切页零构建成本（放到换肤/转场之后，别和动画抢帧） */
     private void schedulePrebuild() {
         final int gen = uiGen;
         main.postDelayed(new Runnable() {
@@ -268,12 +300,12 @@ public class MainActivity extends Activity {
                 for (int i = 0; i < 4; i++) {
                     if (pages[i] == null) {
                         ensurePage(i);
-                        main.postDelayed(this, 800);
+                        main.postDelayed(this, 1400);
                         return;
                     }
                 }
             }
-        }, 1100);
+        }, 2600);
     }
 
     private final Runnable refreshAll = new Runnable() {
@@ -299,12 +331,33 @@ public class MainActivity extends Activity {
         if (pages[cur] != null) pages[cur].onShow();
         // 应用在前台时不显示悬浮胶囊，避免遮挡页面内容
         OverlayCapsule.hide(this);
+        // 刚从 Root 管理器返回：后台悄悄再验一次，授权成功就直接把状态刷成「已连接」
+        if (pendingRootRecheck) {
+            pendingRootRecheck = false;
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    final boolean ok = Shell.testRoot();
+                    if (!ok) return;
+                    Shell.detect(false);
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            refreshAll.run();
+                            toast("Root 通道已就绪");
+                        }
+                    });
+                }
+            }, "root-recheck").start();
+        }
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         main.removeCallbacks(ticker);
+        // 退到后台就停掉实时流，别让常驻进程在后面空转耗电
+        if (pages[cur] != null) pages[cur].onHide();
         if (Prefs.overlay() && Settings.canDrawOverlays(this)
                 && !isFinishing()) {
             OverlayCapsule.show(getApplicationContext());
@@ -313,83 +366,159 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------- 交互能力
 
-    public void applyThemeMode(int mode) {
-        int old = Prefs.themeMode();
-        if (old == mode) {
+    /**
+     * 换肤（1.0.3 重写）。
+     *
+     * 旧版在点击那一帧里同时做：整树快照 + 重建整棵视图树 + 叠蒙层淡出，三件事压在同一帧，
+     * 必然掉帧。现在拆成三帧流水线，每帧只干一件事，且重建那一帧被静态蒙层完全遮住：
+     *   帧 1：只拍快照（1/3 分辨率 RGB_565），旧界面原样显示，用户感觉不到
+     *   帧 2：换配色
+     *   帧 3：重建视图树（这帧再慢也被蒙层盖住），下一帧才开始 300ms 交叉淡出
+     */
+    public void applyThemeMode(final int mode) {
+        if (Prefs.themeMode() == mode) {
             C.applyTheme(mode);
             return;
         }
-        // 先拍旧界面的快照（此时还是旧配色），再换色重建
-        Bitmap shot = snapshot();
-        Prefs.themeMode(mode);
-        C.applyTheme(mode);
-        rebuildUi(shot);
+        final int keep = cur;
+        final int keepScroll = pages[cur] != null ? pages[cur].getScrollY() : 0;
+        final int gen = ++themeGen;
+
+        postFrame(new Runnable() {
+            @Override
+            public void run() {
+                if (gen != themeGen) return;
+                Bitmap shot = snapshot();
+                if (shot != null) attachVeil(shot);
+                Prefs.themeMode(mode);
+                C.applyTheme(mode);
+                postFrame(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (gen != themeGen) return;
+                        rebuildUi(keep, keepScroll);
+                        // 等重建这一帧真正画出来，再开始淡出，避免"新旧同屏"
+                        postFrame(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (gen != themeGen) return;
+                                fadeVeil();
+                            }
+                        });
+                    }
+                });
+            }
+        });
+    }
+
+    /** 下一帧回调（Handler 没有 postOnAnimation，统一走 Choreographer，帧首执行） */
+    private void postFrame(final Runnable r) {
+        android.view.Choreographer.getInstance().postFrameCallback(
+                new android.view.Choreographer.FrameCallback() {
+                    @Override
+                    public void doFrame(long frameTimeNanos) {
+                        r.run();
+                    }
+                });
     }
 
     /** 就地换肤：重建视图树而不是 recreate Activity，切换更跟手 */
-    private void rebuildUi(Bitmap shot) {
+    private void rebuildUi(int keepIndex, int keepScroll) {
         main.removeCallbacks(ticker);
         uiGen++;
-        int keepIndex = cur;
-        int keepScroll = (pages[cur] != null) ? pages[cur].getScrollY() : 0;
-
+        FrameLayout old = root;
         for (int i = 0; i < pages.length; i++) pages[i] = null;
         buildUi();
+        if (old != null && old != root && old.getParent() == windowRoot) {
+            windowRoot.removeView(old);
+        }
         applySystemBars();
         if (bg != null) bg.rebuild();
+        // 新窗口根的 insets 还没派发，这一帧先把导航栏/页面内边距按已知值补上
         if (topInset > 0 || navInset > 0) applyInsets();
 
         restoreIndex = keepIndex;
         restoreScroll = keepScroll;
-        switchTo(keepIndex);
+        switchTo(keepIndex, false);
 
-        if (shot != null) {
-            final ImageView veil = new ImageView(this);
-            veil.setScaleType(ImageView.ScaleType.FIT_XY);
-            veil.setImageBitmap(shot);
-            veil.setTag("theme-veil");
-            final FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-            root.addView(veil, vlp);
-            veil.animate().alpha(0f).setDuration(280)
-                    .setInterpolator(new android.view.animation.DecelerateInterpolator())
-                    .withEndAction(new Runnable() {
-                        @Override
-                        public void run() {
-                            dropVeil(root, veil);
-                        }
-                    }).start();
-            // 兜底：动画被打断（退到后台/被新转场取消）也一定要移除，否则会挡住整个界面
-            main.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    dropVeil(root, veil);
-                }
-            }, 420);
-        } else {
-            root.setAlpha(0f);
-            root.animate().alpha(1f).setDuration(200).start();
-        }
         schedulePrebuild();
-        main.postDelayed(ticker, 700);
+        main.postDelayed(ticker, 900);
     }
 
-    private static void dropVeil(FrameLayout parent, ImageView veil) {
+    // ------------------------------------------------------------- 换肤蒙层
+
+    private void attachVeil(Bitmap shot) {
+        purgeVeils();
+        ImageView v = new ImageView(this);
+        v.setScaleType(ImageView.ScaleType.FIT_XY);
+        v.setImageBitmap(shot);
+        v.setTag("theme-veil");
+        v.setClickable(false);
+        v.setFocusable(false);
+        // 静态位图 + 硬件层：淡出只是贴图透明度变化，不参与重绘
+        v.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        if (windowRoot != null) {
+            windowRoot.addView(v, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        veil = v;
+        veilShot = shot;
+    }
+
+    private void fadeVeil() {
+        final ImageView v = veil;
+        final Bitmap shot = veilShot;
+        veil = null;
+        veilShot = null;
+        if (v == null) {
+            recycle(shot);
+            return;
+        }
+        v.animate().alpha(0f).setDuration(300)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.1f))
+                .withEndAction(new Runnable() {
+                    @Override
+                    public void run() {
+                        dropVeil(v);
+                        recycle(shot);
+                    }
+                }).start();
+        // 兜底：动画被打断（退到后台 / 被新换肤取消）也要移除，否则会挡住整个界面
+        main.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                dropVeil(v);
+                recycle(shot);
+            }
+        }, 700);
+    }
+
+    private void dropVeil(ImageView v) {
         try {
-            veil.animate().cancel();
-            if (veil.getParent() == parent) parent.removeView(veil);
-            veil.setImageDrawable(null);
+            v.animate().cancel();
+            if (v.getParent() instanceof ViewGroup) {
+                ((ViewGroup) v.getParent()).removeView(v);
+            }
+            v.setImageDrawable(null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void recycle(Bitmap b) {
+        try {
+            if (b != null && !b.isRecycled()) b.recycle();
         } catch (Throwable ignored) {
         }
     }
 
     /** 清掉可能残留的换肤快照层，避免盖住新界面 */
     private void purgeVeils() {
-        if (root == null) return;
-        for (int i = root.getChildCount() - 1; i >= 0; i--) {
-            View v = root.getChildAt(i);
+        FrameLayout host = windowRoot != null ? windowRoot : root;
+        if (host == null) return;
+        for (int i = host.getChildCount() - 1; i >= 0; i--) {
+            View v = host.getChildAt(i);
             if (v instanceof ImageView && "theme-veil".equals(v.getTag())) {
-                dropVeil(root, (ImageView) v);
+                dropVeil((ImageView) v);
             }
         }
     }
@@ -397,11 +526,15 @@ public class MainActivity extends Activity {
     private Bitmap snapshot() {
         purgeVeils();
         try {
-            int w = root.getWidth(), h = root.getHeight();
+            int w = root != null ? root.getWidth() : 0;
+            int h = root != null ? root.getHeight() : 0;
             if (w <= 0 || h <= 0) return null;
-            Bitmap bmp = Bitmap.createBitmap(w / 2, h / 2, Bitmap.Config.ARGB_8888);
+            // 1/3 分辨率足够做 300ms 的交叉淡出，绘制量只有全图的 1/9
+            int bw = Math.max(8, w / 3);
+            int bh = Math.max(8, h / 3);
+            Bitmap bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.RGB_565);
             android.graphics.Canvas c = new android.graphics.Canvas(bmp);
-            c.scale(0.5f, 0.5f);
+            c.scale(bw / (float) w, bh / (float) h);
             root.draw(c);
             return bmp;
         } catch (Throwable t) {
@@ -412,6 +545,11 @@ public class MainActivity extends Activity {
     public void refreshBackdrop() {
         bg.rebuild();
         for (Page p : pages) if (p != null) p.invalidate();
+    }
+
+    /** 设置项（如多核验证开关）变化后，立刻刷新概览页 */
+    public void refreshDashboard() {
+        if (pages[0] != null) pages[0].onShow();
     }
 
     public void restartSampling() {
@@ -431,7 +569,25 @@ public class MainActivity extends Activity {
                     @Override
                     public void run() {
                         refreshAll.run();
-                        toast(ok ? "Root 通道已就绪" : "未获得 Root 授权，请确认 Magisk/KernelSU 已允许本应用");
+                        if (ok) {
+                            toast("Root 通道已就绪");
+                            return;
+                        }
+                        // 设备上有 Root 但本应用没被允许：直接把用户带到管理器的超级用户页
+                        String pkg = RootManager.installedPkg(MainActivity.this);
+                        if (pkg != null) {
+                            boolean jumped = RootManager.openSuperUser(MainActivity.this);
+                            if (jumped) pendingRootRecheck = true;
+                            toast(jumped
+                                    ? "已打开 " + RootManager.displayName(pkg)
+                                    + "，请在「超级用户」里给「电量检测系统」打开开关"
+                                    : "请打开 " + RootManager.displayName(pkg)
+                                    + " 的「超级用户」页给本应用授权");
+                        } else if (Shell.hasSuBinary() || Shell.hasRootBackend()) {
+                            toast("已刷 Root 但没装管理器：请安装 KernelSU / SukiSU / Magisk 后在「超级用户」里允许本应用");
+                        } else {
+                            toast("未检测到 Root：需要先刷 Root（KernelSU / SukiSU / Magisk / APatch）并授权本应用");
+                        }
                     }
                 });
             }
@@ -486,14 +642,14 @@ public class MainActivity extends Activity {
         }
     }
 
-    public void exportCsv() {
-        toast("正在导出…");
+    public void exportHtml() {
+        toast("正在导出 HTML…");
         new Thread(new Runnable() {
             @Override
             public void run() {
                 final String path;
                 try {
-                    path = CsvExport.write(MainActivity.this);
+                    path = HtmlExport.write(MainActivity.this);
                     main.post(new Runnable() {
                         @Override
                         public void run() {
@@ -501,15 +657,16 @@ public class MainActivity extends Activity {
                         }
                     });
                 } catch (Throwable t) {
+                    final String msg = t.getMessage() == null ? t.toString() : t.getMessage();
                     main.post(new Runnable() {
                         @Override
                         public void run() {
-                            toast("导出失败：" + t.getMessage());
+                            toast("导出失败：" + msg);
                         }
                     });
                 }
             }
-        }, "csv").start();
+        }, "html-export").start();
     }
 
     public void clearData() {

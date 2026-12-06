@@ -4,6 +4,7 @@ import android.app.Application;
 import android.os.Handler;
 import android.os.Looper;
 
+import com.batteryscope.app.data.BatteryReader;
 import com.batteryscope.app.data.Db;
 import com.batteryscope.app.data.Repo;
 
@@ -18,6 +19,7 @@ public class App extends Application {
         inst = this;
         Prefs.init(this);
         C.applyTheme(Prefs.themeMode());
+        BatteryReader.startFastSampler(this);
     }
 
     public static App ctx() {

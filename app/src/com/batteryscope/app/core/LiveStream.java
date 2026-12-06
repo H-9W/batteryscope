@@ -1,0 +1,392 @@
+package com.batteryscope.app.core;
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.BatteryManager;
+
+import com.batteryscope.app.Ui;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+
+/**
+ * 实时数据流（1.0.3）。
+ *
+ * 之前每取一次 sysfs 都要重新拉起一次 su，代价 80~150ms，只能 4~60 秒读一次，
+ * 于是图表呈现成"每秒跳一下"的阶梯。这里改成**一条常驻进程**在系统侧跑 while 循环，
+ * 每 ~190ms 把电流 / 电压 / 温度 / 电荷计数器打到 stdout，客户端逐行解析：
+ *   - Root 通道：su -c '<循环脚本>'
+ *   - Shizuku 通道：IShizukuService.newProcess() 起的远程进程（不再每次 binder dump）
+ *   - 未激活：退化为框架电池属性 5Hz 采样，界面仍有实时波形
+ *
+ * 环形缓冲保存最近 ~3 分钟，供实时波形、ETA 估算与验证面板共享，线程安全。
+ */
+public final class LiveStream {
+
+    /** 环形缓冲容量（5Hz × 204 秒） */
+    public static final int CAP = 1024;
+    /** 采样间隔（毫秒），约 5Hz */
+    private static final long SPAN_MS = 190L;
+
+    private static final Object LOCK = new Object();
+    private static final long[] ts = new long[CAP];
+    private static final int[] cur = new int[CAP];
+    private static final int[] volt = new int[CAP];
+    private static final int[] temp = new int[CAP];
+    private static final long[] cc = new long[CAP];
+    private static final float[] pw = new float[CAP];
+    private static int head = 0;
+    private static int size = 0;
+
+    private static volatile boolean alive = false;
+    private static volatile Thread worker;
+    private static volatile Process curProc;
+    private static volatile int refs = 0;
+    private static volatile Context appCtx;
+    private static volatile Runnable onSample;
+    private static volatile boolean privileged = false;
+
+    private LiveStream() {
+    }
+
+    // ---------------------------------------------------------------- 订阅
+
+    /** 界面需要实时流时调用（引用计数，多次 acquire 只起一个线程） */
+    public static synchronized void acquire(Context c) {
+        if (c != null) appCtx = c.getApplicationContext();
+        refs++;
+        if (worker == null || !worker.isAlive()) {
+            final Context app = appCtx;
+            worker = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    loop(app);
+                }
+            }, "bs-live-stream");
+            worker.setDaemon(true);
+            worker.start();
+        }
+    }
+
+    public static synchronized void release() {
+        refs = Math.max(0, refs - 1);
+        if (refs == 0) {
+            // 先杀掉常驻进程，readLine() 才会立刻返回，线程不会卡在阻塞读上
+            destroy(curProc);
+            curProc = null;
+            Thread w = worker;
+            worker = null;
+            if (w != null) w.interrupt();
+        }
+    }
+
+    public static boolean alive() {
+        return alive;
+    }
+
+    /** 当前是否走特权通道（Root / Shizuku），false 表示框架兜底 */
+    public static boolean privileged() {
+        return privileged;
+    }
+
+    /** 每来一帧回调一次（在后台线程，调用方需自行切主线程） */
+    public static void setOnSample(Runnable r) {
+        onSample = r;
+    }
+
+    // ---------------------------------------------------------------- 读取
+
+    public static int size() {
+        synchronized (LOCK) {
+            return size;
+        }
+    }
+
+    public static long lastTs() {
+        synchronized (LOCK) {
+            return size == 0 ? 0 : ts[(head - 1 + CAP) % CAP];
+        }
+    }
+
+    public static int lastCurUa() {
+        synchronized (LOCK) {
+            return size == 0 ? 0 : cur[(head - 1 + CAP) % CAP];
+        }
+    }
+
+    public static int lastVoltMv() {
+        synchronized (LOCK) {
+            return size == 0 ? 0 : volt[(head - 1 + CAP) % CAP];
+        }
+    }
+
+    public static int lastTempTenth() {
+        synchronized (LOCK) {
+            return size == 0 ? 0 : temp[(head - 1 + CAP) % CAP];
+        }
+    }
+
+    public static long lastCcUah() {
+        synchronized (LOCK) {
+            return size == 0 ? 0 : cc[(head - 1 + CAP) % CAP];
+        }
+    }
+
+    public static float lastPowerMw() {
+        synchronized (LOCK) {
+            return size == 0 ? 0f : pw[(head - 1 + CAP) % CAP];
+        }
+    }
+
+    /** 最近 windowMs 内的平均功率（mW），样本不足返回 -1 */
+    public static float avgPowerMw(long windowMs) {
+        synchronized (LOCK) {
+            if (size == 0) return -1f;
+            long since = System.currentTimeMillis() - windowMs;
+            double sum = 0;
+            int n = 0;
+            for (int i = 0; i < size; i++) {
+                int idx = (head - size + i + CAP * 2) % CAP;
+                if (ts[idx] >= since) {
+                    sum += pw[idx];
+                    n++;
+                }
+            }
+            return n == 0 ? -1f : (float) (sum / n);
+        }
+    }
+
+    /** 最近 windowMs 内的平均电流绝对值（µA），样本不足返回 -1 */
+    public static float avgAbsCurUa(long windowMs) {
+        synchronized (LOCK) {
+            if (size == 0) return -1f;
+            long since = System.currentTimeMillis() - windowMs;
+            double sum = 0;
+            int n = 0;
+            for (int i = 0; i < size; i++) {
+                int idx = (head - size + i + CAP * 2) % CAP;
+                if (ts[idx] >= since) {
+                    sum += Math.abs(cur[idx]);
+                    n++;
+                }
+            }
+            return n == 0 ? -1f : (float) (sum / n);
+        }
+    }
+
+    /**
+     * 取最近一段序列写入调用方复用的数组（不分配内存，供 onDraw 逐帧调用）。
+     *
+     * @param metric 0=功率(mW) 1=电流(mA，取绝对值) 2=电压(V)
+     * @return 实际写入的样本数，out[0] 最旧、out[cnt-1] 最新
+     */
+    public static int fill(float[] out, long[] tsOut, int metric) {
+        synchronized (LOCK) {
+            int cnt = Math.min(size, out.length);
+            for (int i = 0; i < cnt; i++) {
+                int idx = (head - cnt + i + CAP * 2) % CAP;
+                if (tsOut != null) tsOut[i] = ts[idx];
+                if (metric == 0) out[i] = pw[idx];
+                else if (metric == 1) out[i] = Math.abs(cur[idx]) / 1000f;
+                else out[i] = volt[idx] / 1000f;
+            }
+            return cnt;
+        }
+    }
+
+    // ---------------------------------------------------------------- 写入
+
+    private static void append(int curUa, int voltMv, int tempTenth, long ccUah) {
+        if (voltMv <= 0 && curUa == 0) return;
+        float mw = 0f;
+        if (voltMv > 0) {
+            mw = (float) ((voltMv / 1000.0) * (Math.abs(curUa) / 1000.0));
+        }
+        synchronized (LOCK) {
+            int i = head;
+            ts[i] = System.currentTimeMillis();
+            cur[i] = curUa;
+            volt[i] = voltMv;
+            temp[i] = tempTenth;
+            cc[i] = ccUah;
+            pw[i] = mw;
+            head = (head + 1) % CAP;
+            if (size < CAP) size++;
+        }
+        Runnable r = onSample;
+        if (r != null) {
+            try {
+                r.run();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 采样循环
+
+    private static void loop(Context app) {
+        boolean first = true;
+        while (refs > 0) {
+            Process p = null;
+            BufferedReader br = null;
+            try {
+                if (Shell.active()) {
+                    p = openPrivileged();
+                }
+                if (p != null) {
+                    curProc = p;
+                    privileged = true;
+                    br = new BufferedReader(new InputStreamReader(p.getInputStream(), "UTF-8"), 64);
+                    alive = true;
+                    if (first) {
+                        first = false;
+                        // 先给界面一个"通道已建立"的即时反馈
+                        append(0, 0, 0, 0);
+                    }
+                    String line;
+                    while (refs > 0 && (line = br.readLine()) != null) {
+                        if (!parse(line)) continue;
+                    }
+                } else {
+                    privileged = false;
+                    alive = true;
+                    FrameworkSampler fs = new FrameworkSampler(app);
+                    while (refs > 0) {
+                        fs.sample();
+                        sleep(SPAN_MS);
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                alive = false;
+                curProc = null;
+                closeQuietly(br);
+                destroy(p);
+            }
+            if (refs > 0) sleep(1200L);   // 通道断开后短暂退避再重连
+        }
+        alive = false;
+    }
+
+    private static Process openPrivileged() {
+        String script = script(Shell.sysDir());
+        try {
+            if (Shell.mode() == Shell.Mode.SHIZUKU) {
+                return ShizukuBridge.newProcess(new String[]{"/system/bin/sh", "-c", script});
+            }
+            return Runtime.getRuntime().exec(new String[]{"su", "-c", script});
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 常驻循环脚本：read 内建命令直接读节点，不 fork，5Hz 的 CPU 占用可以忽略 */
+    private static String script(String dir) {
+        StringBuilder sb = new StringBuilder(256);
+        sb.append("D=").append(dir).append('\n');
+        sb.append("while :; do\n");
+        sb.append("read c < $D/current_now 2>/dev/null\n");
+        sb.append("read v < $D/voltage_now 2>/dev/null\n");
+        sb.append("read t < $D/temp 2>/dev/null\n");
+        sb.append("read g < $D/charge_counter 2>/dev/null\n");
+        sb.append("printf '%s|%s|%s|%s\\n' \"$c\" \"$v\" \"$t\" \"$g\"\n");
+        sb.append("sleep 0.19\n");
+        sb.append("done\n");
+        return sb.toString();
+    }
+
+    private static boolean parse(String line) {
+        if (line == null) return false;
+        int a = line.indexOf('|');
+        if (a <= 0) return false;
+        int b = line.indexOf('|', a + 1);
+        int c = b < 0 ? -1 : line.indexOf('|', b + 1);
+        if (b < 0 || c < 0) return false;
+        try {
+            long curRaw = Long.parseLong(line.substring(0, a).trim());
+            long voltRaw = Long.parseLong(line.substring(a + 1, b).trim());
+            long tempRaw = Long.parseLong(line.substring(b + 1, c).trim());
+            String ccStr = line.substring(c + 1).trim();
+            long ccRaw = 0;
+            try {
+                ccRaw = Long.parseLong(ccStr);
+            } catch (NumberFormatException ignored) {
+            }
+            // Android 电源 HAL 规范：current_now 单位为 µA；少数 ROM 给 mA
+            long curUa = curRaw;
+            if (curRaw != 0 && Math.abs(curRaw) < 20000) curUa = curRaw * 1000L;
+            int voltMv = (int) (voltRaw > 10000 ? voltRaw / 1000L : voltRaw);
+            int tempTenth = (int) (tempRaw >= 100 ? tempRaw : tempRaw * 10L);
+            if (voltMv < 0) voltMv = 0;
+            if (Math.abs(curUa) > 5_000_000L) curUa = 0;
+            append((int) curUa, voltMv, tempTenth, ccRaw);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void closeQuietly(java.io.Closeable c) {
+        try {
+            if (c != null) c.close();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void destroy(Process p) {
+        try {
+            if (p != null) p.destroy();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 未激活通道时的框架采样（5Hz，仅电压/温度/电流属性，成本极低） */
+    private static final class FrameworkSampler {
+        private final Context ctx;
+        private final BatteryManager bm;
+
+        FrameworkSampler(Context c) {
+            this.ctx = c;
+            this.bm = (BatteryManager) c.getSystemService(Context.BATTERY_SERVICE);
+        }
+
+        void sample() {
+            int voltMv = 0;
+            int tempTenth = 0;
+            try {
+                Intent it = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                if (it != null) {
+                    voltMv = it.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
+                    tempTenth = it.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+                }
+            } catch (Throwable ignored) {
+            }
+            int curUa = 0;
+            long cc = 0;
+            try {
+                if (bm != null) {
+                    int v = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
+                    if (v != Integer.MIN_VALUE) curUa = v;
+                    cc = bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
+                }
+            } catch (Throwable ignored) {
+            }
+            if (voltMv < 1000 || voltMv > 60000) voltMv = 0;
+            append(curUa, voltMv, tempTenth, cc);
+        }
+    }
+
+    /** 供界面判断 dp 参考值（避免依赖 Ui.init 时机） */
+    public static float dp(float v) {
+        return Ui.dpf(v);
+    }
+}

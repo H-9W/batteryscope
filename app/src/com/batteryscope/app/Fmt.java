@@ -25,10 +25,12 @@ public final class Fmt {
         return FULL.format(new Date(ts));
     }
 
-    /** 功率：W，保留两位；<1W 时用 mW */
+    /** 功率：W，保留两位；<1W 时用 mW；<1mW 时用 µW */
     public static String power(double watt) {
-        if (Math.abs(watt) < 1.0) return Math.round(Math.abs(watt) * 1000) + " mW";
-        return String.format(Locale.US, "%.2f W", Math.abs(watt));
+        double aw = Math.abs(watt);
+        if (aw >= 1.0) return String.format(Locale.US, "%.2f W", aw);
+        if (aw >= 0.001) return Math.round(aw * 1000) + " mW";
+        return Math.round(aw * 1_000_000) + " µW";
     }
 
     public static String volt(int mv) {
@@ -46,10 +48,12 @@ public final class Fmt {
         return ma + " mA";
     }
 
-    /** 毫安时：>=1000 显示 Ah */
+    /** 毫安时：>=1000 显示 Ah；不足 1 mAh 保留一位小数，避免排行里全是 0 */
     public static String mah(double mah) {
-        if (mah >= 1000) return String.format(Locale.US, "%.2f Ah", mah / 1000.0);
-        return String.format(Locale.US, "%.0f mAh", mah);
+        double v = Math.abs(mah);
+        if (v >= 1000) return String.format(Locale.US, "%.2f Ah", v / 1000.0);
+        if (v > 0 && v < 1) return String.format(Locale.US, "%.1f mAh", v);
+        return String.format(Locale.US, "%.0f mAh", v);
     }
 
     public static String dur(long ms) {

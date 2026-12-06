@@ -12,6 +12,7 @@ import android.widget.TextView;
 import com.batteryscope.app.C;
 import com.batteryscope.app.Fmt;
 import com.batteryscope.app.Ui;
+import com.batteryscope.app.core.LiveStream;
 import com.batteryscope.app.core.Shell;
 import com.batteryscope.app.data.Repo;
 import com.batteryscope.app.data.Snap;
@@ -23,10 +24,13 @@ import java.util.Locale;
 public class DetailPage extends Page {
 
     private static final String[] METRICS = {"功率", "电流", "电压"};
-    private LineChart chart;
+    private LiveChart chart;
     private TextView tvNow, tvMax, tvAvg;
     private Chips metricChips;
     private int metric = 0;
+    private boolean liveOn = false;
+    private final float[] statBuf = new float[LiveStream.CAP];
+    private final long[] statTs = new long[LiveStream.CAP];
 
     private TextView vVolt, vCur, vTemp, vLevel, vFull, vDesign, vHealth, vCycle, vTech, vStatus;
     private BarChart dayChart, hourChart;
@@ -56,14 +60,16 @@ public class DetailPage extends Page {
             @Override
             public void onPick(int index) {
                 metric = index;
-                drawSeries();
+                chart.setMetric(index);
+                refreshStats();
             }
         });
         head.addView(metricChips, new LinearLayout.LayoutParams(Ui.dp(178),
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         live.addView(head);
 
-        chart = new LineChart(ctx);
+        chart = new LiveChart(ctx);
+        chart.setMetric(0);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(132));
         clp.topMargin = Ui.dp(10);
@@ -146,17 +152,36 @@ public class DetailPage extends Page {
 
     @Override
     public void onShow() {
+        liveStart();
         refresh(false);
     }
 
     @Override
+    public void onHide() {
+        liveEnd();
+    }
+
+    private void liveStart() {
+        if (liveOn) return;
+        liveOn = true;
+        LiveStream.acquire(ctx);
+    }
+
+    private void liveEnd() {
+        if (!liveOn) return;
+        liveOn = false;
+        LiveStream.release();
+    }
+
+    @Override
     public void onTick() {
+        refreshStats();
         if (System.currentTimeMillis() - lastRefresh > 5000) refresh(false);
     }
 
     public void refresh(boolean force) {
         lastRefresh = System.currentTimeMillis();
-        drawSeries();
+        refreshStats();
 
         Snap s = reader.read(false);
         vVolt.setText(Fmt.volt(s.voltMv));
@@ -176,7 +201,8 @@ public class DetailPage extends Page {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                Shell.SysData sd = Shell.readSysfs();
+                // 容量/循环这类慢变量 10 分钟读一次就够，不必每 5 秒再起进程
+                Shell.SysData sd = Shell.readSysfsDetail();
                 final Shell.SysData f = sd;
                 main.post(new Runnable() {
                     @Override
@@ -205,33 +231,20 @@ public class DetailPage extends Page {
         return plugged ? "已接入电源" : "未充电";
     }
 
-    private void drawSeries() {
-        long now = System.currentTimeMillis();
-        List<Snap> list = repo.samples(now - 3600_000L * 2, now, 600);
-        if (list.size() < 2) {
-            chart.setData(null, C.accent);
-            tvNow.setText("--");
-            tvMax.setText("--");
-            tvAvg.setText("--");
+    /** 当前 / 峰值 / 平均都取自实时流缓冲，1Hz 刷新，和曲线同一个数据源 */
+    private void refreshStats() {
+        int n = LiveStream.fill(statBuf, statTs, metric);
+        if (n < 2) {
             return;
         }
-        int n = list.size();
-        float[] v = new float[n];
+        float last = statBuf[n - 1];
+        float max = 0f;
         double sum = 0;
-        float max = 0;
         for (int i = 0; i < n; i++) {
-            Snap s = list.get(i);
-            float x;
-            if (metric == 0) x = s.powerMw;
-            else if (metric == 1) x = Math.abs(s.curUa) / 1000f;
-            else x = s.voltMv;
-            v[i] = x;
-            sum += x;
-            max = Math.max(max, x);
+            max = Math.max(max, statBuf[i]);
+            sum += statBuf[i];
         }
-        int color = metric == 0 ? C.accent : (metric == 1 ? C.green : C.orange);
-        chart.setData(v, color);
-        tvNow.setText(fmtMetric(v[n - 1]));
+        tvNow.setText(fmtMetric(last));
         tvMax.setText(fmtMetric(max));
         tvAvg.setText(fmtMetric((float) (sum / n)));
     }
@@ -239,7 +252,7 @@ public class DetailPage extends Page {
     private String fmtMetric(float x) {
         if (metric == 0) return Fmt.power(x / 1000.0);
         if (metric == 1) return Math.round(x) + " mA";
-        return String.format(Locale.US, "%.2f V", x / 1000f);
+        return String.format(Locale.US, "%.2f V", x);
     }
 
     private void drawDays() {

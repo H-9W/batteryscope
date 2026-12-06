@@ -1,10 +1,15 @@
 package com.batteryscope.app.core;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.IBinder;
 
+import java.lang.reflect.Constructor;
+
+import moe.shizuku.server.IShizukuService;
 import rikka.shizuku.Shizuku;
+import rikka.shizuku.ShizukuRemoteProcess;
 import rikka.shizuku.SystemServiceHelper;
 
 /** Shizuku 13.x 客户端封装（rikka.shizuku:api 13.1.5） */
@@ -12,7 +17,18 @@ public final class ShizukuBridge {
 
     public static final int REQ_PERMISSION = 0x5A17;
 
+    /** 设备上可能出现的 Shizuku 管理器包名（含旧版 / 重定向版） */
+    private static final String[] MANAGER_PKGS = {
+            "moe.shizuku.privileged.api",
+            "moe.shizuku.redirect",
+            "moe.shizuku.privileged",
+    };
+
     private static boolean binderDead = false;
+    private static volatile int permCache = -2;      // -2 未知，转成 cacheAt 计时
+    private static volatile long permCacheAt = 0;
+    private static IShizukuService svc;
+    private static Object svcToken;
 
     private ShizukuBridge() {
     }
@@ -43,11 +59,17 @@ public final class ShizukuBridge {
     }
 
     public static boolean hasPermission() {
+        long now = System.currentTimeMillis();
+        if (now - permCacheAt < 800L) return permCache == PackageManager.PERMISSION_GRANTED;
+        boolean ok = false;
         try {
-            return Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
+            ok = Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
         } catch (Throwable t) {
-            return false;
+            ok = false;
         }
+        permCache = ok ? PackageManager.PERMISSION_GRANTED : PackageManager.PERMISSION_DENIED;
+        permCacheAt = now;
+        return ok;
     }
 
     public static boolean shouldShowRationale() {
@@ -83,6 +105,9 @@ public final class ShizukuBridge {
                 @Override
                 public void onBinderReceived() {
                     binderDead = false;
+                    svc = null;
+                    svcToken = null;
+                    permCacheAt = 0;
                     if (onBinderAlive != null) onBinderAlive.run();
                 }
             });
@@ -90,6 +115,9 @@ public final class ShizukuBridge {
                 @Override
                 public void onBinderDead() {
                     binderDead = true;
+                    svc = null;
+                    svcToken = null;
+                    permCacheAt = 0;
                     Shell.setNone("Shizuku 服务已断开");
                 }
             });
@@ -97,6 +125,7 @@ public final class ShizukuBridge {
                 @Override
                 public void onRequestPermissionResult(int requestCode, int grantResult) {
                     if (requestCode != REQ_PERMISSION) return;
+                    permCacheAt = 0;
                     boolean granted = grantResult == PackageManager.PERMISSION_GRANTED;
                     PermissionCallback cb = pending;
                     pending = null;
@@ -110,9 +139,7 @@ public final class ShizukuBridge {
     public static IBinder systemService(String name) {
         try {
             if (!alive() || !hasPermission()) return null;
-            IBinder b = SystemServiceHelper.getSystemService(name);
-            if (b == null) return null;
-            return b;
+            return SystemServiceHelper.getSystemService(name);
         } catch (Throwable t) {
             return null;
         }
@@ -122,12 +149,82 @@ public final class ShizukuBridge {
         return binderDead;
     }
 
-    public static void openManager(Activity a) {
+    /**
+     * 拿到 Shizuku 服务本体（binder 复用，不再每次 asInterface）。
+     * 数据通道优化的关键：所有远程命令都走这一个 binder。
+     */
+    public static IShizukuService service() {
         try {
-            android.content.Intent i = a.getPackageManager()
-                    .getLaunchIntentForPackage("moe.shizuku.redirect");
-            if (i != null) a.startActivity(i);
+            IBinder b = Shizuku.getBinder();
+            if (b == null) {
+                svc = null;
+                svcToken = null;
+                return null;
+            }
+            if (svc != null && svcToken == b && b.isBinderAlive()) return svc;
+            svc = IShizukuService.Stub.asInterface(b);
+            svcToken = b;
+            return svc;
+        } catch (Throwable t) {
+            svc = null;
+            svcToken = null;
+            return null;
+        }
+    }
+
+    /**
+     * 用 Shizuku 服务起一个远程进程（本质上是 shell 身份 fork 出来的 sh），
+     * 可以像普通 Process 一样流式读取 stdout —— 常驻实时采样、批量只读命令都靠它，
+     * 避免每次 dumpsys 都走 binder dump 的整包序列化。
+     */
+    public static Process newProcess(String[] cmd) {
+        try {
+            if (!alive() || !hasPermission()) return null;
+            IShizukuService s = service();
+            if (s == null) return null;
+            Object rp = s.newProcess(cmd, null, null);
+            if (rp == null) return null;
+            Constructor<ShizukuRemoteProcess> ctor =
+                    ShizukuRemoteProcess.class.getDeclaredConstructor(
+                            Class.forName("moe.shizuku.server.IRemoteProcess"));
+            ctor.setAccessible(true);
+            return ctor.newInstance(rp);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 打开 Shizuku 管理器（包名按设备实际安装的来，写死一个包名在多数机型上打不开） */
+    public static boolean openManager(Activity a) {
+        if (a == null) return false;
+        try {
+            PackageManager pm = a.getPackageManager();
+            for (String pkg : MANAGER_PKGS) {
+                Intent i = pm.getLaunchIntentForPackage(pkg);
+                if (i != null) {
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    a.startActivity(i);
+                    return true;
+                }
+            }
+            Intent market = new Intent(Intent.ACTION_VIEW,
+                    android.net.Uri.parse("market://details?id=moe.shizuku.privileged.api"));
+            market.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            a.startActivity(market);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean managerInstalled(Activity a) {
+        try {
+            PackageManager pm = a.getPackageManager();
+            for (String pkg : MANAGER_PKGS) {
+                if (pm.getLaunchIntentForPackage(pkg) != null) return true;
+            }
         } catch (Throwable ignored) {
         }
+        return false;
     }
 }
