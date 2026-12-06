@@ -324,13 +324,25 @@ public final class Shell {
 
     // ------------------------------------------------------------ sysfs 探测
 
+    /**
+     * 探测电池节点目录。
+     *
+     * <p>1.2.2：从「只认 5 个固定目录」改成「先试常见目录，再扫整个 power_supply」，
+     * 覆盖小米 / OPPO / 一加 / realme / 华为 / 荣耀 / vivo / iQOO / 三星 / 魅族 / 努比亚 /
+     * 摩托罗拉 / 索尼 / 华硕 / 联想 / 中兴 / 传音等 Android 机型（苹果不在支持范围）。</p>
+     */
     public static void probeSysDir() {
         if (mode == Mode.NONE) return;
         String cmd = "for d in /sys/class/power_supply/battery /sys/class/power_supply/bms " +
                 "/sys/class/power_supply/primary /sys/class/power_supply/Battery " +
-                "/sys/class/power_supply/maxfg; do " +
-                "if [ -r $d/voltage_now ] || [ -r $d/capacity ]; then echo \"DIR=$d\"; break; fi; done";
-        String out = mode == Mode.ROOT ? rootExec(cmd, 4000) : shizukuExec(cmd, 4000);
+                "/sys/class/power_supply/maxfg /sys/class/power_supply/sec-battery " +
+                "/sys/class/power_supply/battery_charging /sys/class/power_supply/fg_battery; do " +
+                "if [ -r $d/voltage_now ] || [ -r $d/voltage_avg ] || [ -r $d/current_now ] " +
+                "|| [ -r $d/charge_counter ] || [ -r $d/capacity ]; then echo \"DIR=$d\"; exit 0; fi; done; " +
+                "for d in /sys/class/power_supply/*; do " +
+                "if [ -r $d/voltage_now ] || [ -r $d/voltage_avg ] || [ -r $d/current_now ] " +
+                "|| [ -r $d/charge_counter ]; then echo \"DIR=$d\"; exit 0; fi; done";
+        String out = runAsRootOrShizuku(cmd, 7000);
         if (out != null) {
             String line = out.trim();
             int i = line.indexOf("DIR=");
@@ -345,40 +357,51 @@ public final class Shell {
     public static SysData readSysfs() {
         SysData sd = new SysData();
         if (mode == Mode.NONE) return sd;
+        // 1.2.2：同一份数据在不同厂商可能叫 voltage_now / voltage_avg / vbat…
+        // 按优先顺序 cat，取第一个非空行；容量、循环次数再从 bms 兜底。
         String cmd = "D=" + sysDir + "; " +
-                "for k in status voltage_now current_now temp charge_counter charge_full " +
-                "charge_full_design cycle_count capacity health capacity_level; do " +
-                "printf '%s=%s\\n' \"$k\" \"$(cat $D/$k 2>/dev/null)\"; done";
-        String out = mode == Mode.ROOT ? rootExec(cmd, 5000) : shizukuExec(cmd, 5000);
+                "printf 'volt=%s\\n' \"$(cat $D/voltage_now $D/voltage_avg $D/voltage $D/vbat 2>/dev/null | head -1)\"; " +
+                "printf 'cur=%s\\n' \"$(cat $D/current_now $D/current_avg $D/current $D/ibat 2>/dev/null | head -1)\"; " +
+                "printf 'temp=%s\\n' \"$(cat $D/temp $D/temp_now $D/batt_temp 2>/dev/null | head -1)\"; " +
+                "printf 'cc=%s\\n' \"$(cat $D/charge_counter $D/charge_now 2>/dev/null | head -1)\"; " +
+                "printf 'full=%s\\n' \"$(cat $D/charge_full 2>/dev/null | head -1)\"; " +
+                "printf 'design=%s\\n' \"$(cat $D/charge_full_design 2>/dev/null | head -1)\"; " +
+                "printf 'cyc=%s\\n' \"$(cat $D/cycle_count /sys/class/power_supply/bms/cycle_count 2>/dev/null | head -1)\"; " +
+                "printf 'cap=%s\\n' \"$(cat $D/capacity 2>/dev/null | head -1)\"; " +
+                "printf 'status=%s\\n' \"$(cat $D/status 2>/dev/null | head -1)\"; " +
+                "printf 'health=%s\\n' \"$(cat $D/health 2>/dev/null | head -1)\"";
+        String out = runAsRootOrShizuku(cmd, 8000);
         if (out == null || out.length() == 0) return sd;
-        String[] lines = out.split("\n");
-        for (String line : lines) {
+        for (String line : out.split("\n")) {
             int e = line.indexOf('=');
             if (e <= 0) continue;
             String k = line.substring(0, e).trim();
             String v = line.substring(e + 1).trim();
             if (v.length() == 0) continue;
             try {
-                if (k.equals("voltage_now")) {
+                if (k.equals("volt")) {
                     long uV = Long.parseLong(v);
-                    sd.voltMv = (int) (uV > 10000 ? uV / 1000 : uV);
-                } else if (k.equals("current_now")) {
+                    if (uV > 10000) sd.voltMv = (int) Math.round(uV / 1000.0);
+                    else if (uV > 0) sd.voltMv = (int) (uV > 100 ? uV : uV * 1000);
+                } else if (k.equals("cur")) {
                     long c = Long.parseLong(v);
                     if (Math.abs(c) < 20000) c *= 1000;
                     sd.curUa = (int) c;
                 } else if (k.equals("temp")) {
                     long t = Long.parseLong(v);
-                    // 多数机型 sysfs temp 以 0.1℃ 为单位（如 280 表示 28.0℃），少数直接给整度
-                    sd.tempTenth = (int) (t >= 100 ? t : t * 10);
-                } else if (k.equals("charge_counter")) {
+                    // 多数机型 sysfs temp 以 0.1℃ 为单位（如 280），少数直接给整度或 1e-3℃
+                    if (t >= 1000) sd.tempTenth = (int) Math.round(t / 100.0);
+                    else if (t >= 100) sd.tempTenth = (int) t;
+                    else if (t > 0) sd.tempTenth = (int) (t * 10);
+                } else if (k.equals("cc")) {
                     sd.ccUah = Long.parseLong(v);
-                } else if (k.equals("charge_full")) {
+                } else if (k.equals("full")) {
                     sd.fullUah = Long.parseLong(v);
-                } else if (k.equals("charge_full_design")) {
+                } else if (k.equals("design")) {
                     sd.designUah = Long.parseLong(v);
-                } else if (k.equals("cycle_count")) {
+                } else if (k.equals("cyc")) {
                     sd.cycles = Integer.parseInt(v.trim());
-                } else if (k.equals("capacity")) {
+                } else if (k.equals("cap")) {
                     sd.capacity = Integer.parseInt(v.trim());
                 } else if (k.equals("status")) {
                     sd.status = v;
@@ -389,7 +412,50 @@ public final class Shell {
             } catch (NumberFormatException ignored) {
             }
         }
+        // 1.2.2：个别厂商把容量/循环放在 bms，而电压电流在 battery：一次读不到就补一次
+        if (sd.fullUah <= 0 || sd.designUah <= 0) {
+            SysData alt = readSysfsFrom("/sys/class/power_supply/bms", sd);
+            if (alt != null) sd = alt;
+        }
         return sd;
+    }
+
+    /** 从指定目录补读慢变量（不覆盖已有的电压电流） */
+    private static SysData readSysfsFrom(String dir, SysData base) {
+        String cmd = "D=" + dir + "; " +
+                "printf 'full=%s\\n' \"$(cat $D/charge_full 2>/dev/null | head -1)\"; " +
+                "printf 'design=%s\\n' \"$(cat $D/charge_full_design 2>/dev/null | head -1)\"; " +
+                "printf 'cyc=%s\\n' \"$(cat $D/cycle_count 2>/dev/null | head -1)\"";
+        String out = runAsRootOrShizuku(cmd, 5000);
+        if (out == null) return base;
+        for (String line : out.split("\n")) {
+            int e = line.indexOf('=');
+            if (e <= 0) continue;
+            String k = line.substring(0, e).trim();
+            String v = line.substring(e + 1).trim();
+            if (v.length() == 0) continue;
+            try {
+                if (k.equals("full") && base.fullUah <= 0) base.fullUah = Long.parseLong(v);
+                else if (k.equals("design") && base.designUah <= 0) base.designUah = Long.parseLong(v);
+                else if (k.equals("cyc") && base.cycles < 0) base.cycles = Integer.parseInt(v);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return base;
+    }
+
+    /** 统一走 Root 或 Shizuku，失败时换另一条通道再试一次（Magisk 被系统冻结时常见超时） */
+    private static String runAsRootOrShizuku(String cmd, int timeoutMs) {
+        String out = mode == Mode.ROOT ? rootExec(cmd, timeoutMs) : shizukuExec(cmd, timeoutMs);
+        if (out == null || out.trim().length() == 0) {
+            try {
+                Thread.sleep(120);
+            } catch (InterruptedException ignored) {
+            }
+            out = mode == Mode.ROOT ? rootExec(cmd, timeoutMs + 2000)
+                    : shizukuExec(cmd, timeoutMs + 2000);
+        }
+        return out;
     }
 
     public static class SysData {

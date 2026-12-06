@@ -592,6 +592,13 @@ public class MainActivity extends Activity {
         if (pages[0] != null) pages[0].onShow();
     }
 
+    /** 1.2.1：详情页的「今日逐小时」不再自己画，统一跳到概览页的同一份明细里看 */
+    public void openLossDetail() {
+        if (pages[0] instanceof DashboardPage) {
+            ((DashboardPage) pages[0]).lossDetail();
+        }
+    }
+
     public void restartSampling() {
         MonitorService.stop(this);
         MonitorService.ensureRunning(this);
@@ -683,6 +690,11 @@ public class MainActivity extends Activity {
     }
 
     public void exportHtml() {
+        exportHtmlThen(null);
+    }
+
+    /** 导出完成后回调（导出数据页用来自动刷新「上一次报告」） */
+    public void exportHtmlThen(final Runnable done) {
         toast("正在导出 HTML…");
         new Thread(new Runnable() {
             @Override
@@ -694,6 +706,7 @@ public class MainActivity extends Activity {
                         @Override
                         public void run() {
                             toast("已导出：" + path);
+                            if (done != null) done.run();
                         }
                     });
                 } catch (Throwable t) {
@@ -707,6 +720,11 @@ public class MainActivity extends Activity {
                 }
             }
         }, "html-export").start();
+    }
+
+    /** 应用内打开导出的 HTML（三级页面，WebView），不跳系统浏览器 */
+    public void openHtml(java.io.File file, String title) {
+        HtmlViewer.open(this, file, title);
     }
 
     public void clearData() {
@@ -969,10 +987,22 @@ public class MainActivity extends Activity {
 
     /** 所有「放到桌面」的备选路径集中在这一个页面，措辞不再解释系统限制，只讲怎么放上去 */
     public void widgetGuide() {
-        openSheet(new Sheet(this, "放到桌面", "桌面已有 " + WidgetPush.count(this)
-                + " 个小组件 · 任选一种").body(new Sheet.Body() {
+        final int widgetCount = WidgetPush.count(this);
+        final boolean iconPinned = com.batteryscope.app.svc.PinShortcut.pinned(this);
+        openSheet(new Sheet(this, "桌面小组件 / 桌面图标",
+                "小组件 " + widgetCount + " 个 · 图标" + (iconPinned ? "已固定" : "未固定"))
+                .body(new Sheet.Body() {
             @Override
             public void build(final Sheet s) {
+                // 1.2.1：先把「现在桌面上有什么」说清楚，再谈怎么加
+                GlassCard status = s.card(26, 16);
+                status.addView(Ui.tv(this_ctx(), "当前状态", 13.5f, Ui.SEMI, C.text));
+                status.addView(s.infoRow("桌面小组件", widgetCount > 0 ? widgetCount + " 个" : "还没有"));
+                status.addView(s.infoRow("桌面图标", iconPinned ? "已固定" : "还没有"));
+                status.addView(Ui.tv(this_ctx(), "两种都是一样的数据，只是放在桌面上的样子不同；"
+                        + "有小组件就不必再放图标。", 10.5f, Ui.REG, C.text3));
+                s.add(status, 2);
+
                 GlassCard intro = s.card(26, 16);
                 intro.addView(Ui.tv(this_ctx(), "三种放法，总有一种能用", 14, Ui.SEMI, C.text));
                 TextView it = s.text("这台手机的「添加小部件」入口只显示小米应用商店的推荐，"
@@ -981,7 +1011,7 @@ public class MainActivity extends Activity {
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 ilp.topMargin = Ui.dp(7);
                 intro.addView(it, ilp);
-                s.add(intro, 2);
+                s.add(intro, 8);
 
                 // ① 桌面快捷方式
                 GlassCard c1 = s.card(26, 16);
@@ -1044,6 +1074,35 @@ public class MainActivity extends Activity {
                 }), new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                 s.add(c3, 10);
+
+                // 1.2.1：已经放上去之后，最常问的是「怎么让它立刻更新」，给两个刷新入口
+                GlassCard refresh = s.card(26, 16);
+                refresh.addView(Ui.tv(this_ctx(), "已经放上去了，想立刻更新", 13.5f, Ui.SEMI, C.text));
+                refresh.addView(Ui.tv(this_ctx(), "小组件每分钟自己刷新一次；图标标题在电量变化时自动变。"
+                        + "等不及可以手动点一下：", 11.5f, Ui.REG, C.text3));
+                LinearLayout rb = Ui.row(this_ctx());
+                LinearLayout.LayoutParams rblp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rblp.topMargin = Ui.dp(8);
+                rb.addView(s.button("刷新图标标题", false, new Runnable() {
+                    @Override
+                    public void run() {
+                        com.batteryscope.app.svc.PinShortcut.refreshLabel(MainActivity.this);
+                        toast("图标标题已刷新");
+                    }
+                }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                View gap = new View(this_ctx());
+                rb.addView(gap, new LinearLayout.LayoutParams(Ui.dp(8),
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+                rb.addView(s.button("立即刷新小组件", false, new Runnable() {
+                    @Override
+                    public void run() {
+                        WidgetPush.refresh(MainActivity.this);
+                        toast("已推送一次刷新");
+                    }
+                }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                refresh.addView(rb, rblp);
+                s.add(refresh, 10);
 
                 TextView foot = s.text("第 ② 种如果列表里始终没有本应用，说明该 ROM 在桌面侧过滤了第三方小部件 ——"
                         + "这不是应用没装好，用第 ① 种一样能在桌面看到电量。", 11, C.text3);
@@ -1143,29 +1202,65 @@ public class MainActivity extends Activity {
     }
 
 
+    /**
+     * 按厂商给「怎么激活、怎么保活」的提示。
+     *
+     * <p>1.2.2：从只覆盖米 OV 华四家，扩到主流 Android 全厂商（三星、魅族、努比亚/红魔、
+     * 摩托罗拉、索尼、华硕、联想、中兴、传音、Pixel、Nothing 等），未知品牌走通用说明。
+     * 苹果 iOS 不在支持范围（本应用是 Android APK）。</p>
+     */
     public String vendorHint() {
-        String brand = (Build.MANUFACTURER + "/" + Build.BRAND).toLowerCase();
+        String brand = (Build.MANUFACTURER + "/" + Build.BRAND + "/" + Build.DEVICE).toLowerCase();
         String base = "先用 Root（Magisk/KernelSU 弹窗允许）或 Shizuku（安装后启动服务并授权）激活；"
                 + "未激活时也能查看实时电量、功率、电压、温度与总损耗。";
-        if (brand.contains("oppo") || brand.contains("oneplus") || brand.contains("realme")
-                || brand.contains("oplus")) {
-            return base + "\nColorOS/realme UI：设置 → 关于本机 → 版本信息，连点版本号开启开发者模式；"
-                    + "在「其他设置 → 开发者选项」打开「USB 调试」与「禁止权限监控」。"
-                    + "后台保活请在「电池 → 应用耗电管理」中允许自启动与后台运行。";
-        }
+
         if (brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco")) {
             return base + "\nMIUI/HyperOS：开发者选项里必须打开「USB 调试（安全设置）」，否则 Shizuku 起不来；"
                     + "并在「应用管理 → 电量检测系统」允许自启动、关闭省电策略限制。";
         }
-        if (brand.contains("vivo") || brand.contains("iqoo")) {
-            return base + "\niQOO/vivo：i 管家 → 应用管理 → 权限管理，允许自启动与后台高耗电；"
-                    + "开发者选项开启「USB 调试（安全设置）」。";
+        if (brand.contains("oppo") || brand.contains("oneplus") || brand.contains("realme")
+                || brand.contains("oplus")) {
+            return base + "\nColorOS / realme UI / OxygenOS：开发者选项打开「USB 调试」与「禁止权限监控」；"
+                    + "后台保活请在「电池 → 应用耗电管理」允许自启动与后台运行。";
         }
         if (brand.contains("huawei") || brand.contains("honor")) {
-            return base + "\n华为/荣耀：应用启动管理中设为手动管理，允许自启动、关联启动与后台活动；"
-                    + "开发者选项需开启「USB 调试」与「仅充电模式下允许 ADB 调试」。";
+            return base + "\n华为/荣耀（EMUI / MagicOS）：应用启动管理设为手动，允许自启动、关联启动与后台活动；"
+                    + "开发者选项需开「USB 调试」与「仅充电模式下允许 ADB 调试」。";
         }
-        return base + "\n若 dumpsys 明细被系统裁剪，应用排行会退化为粗略归因，总量与实时功耗不受影响。";
+        if (brand.contains("vivo") || brand.contains("iqoo")) {
+            return base + "\nOriginOS / iQOO：i 管家 → 应用管理 → 权限管理，允许自启动与后台高耗电；"
+                    + "开发者选项开启「USB 调试（安全设置）」。";
+        }
+        if (brand.contains("samsung")) {
+            return base + "\nOne UI：设置 → 电池 → 后台使用限制，把本应用加入「从不休眠」；"
+                    + "开发者选项打开「USB 调试」，Knox 机型需先允许 ADB。";
+        }
+        if (brand.contains("meizu")) {
+            return base + "\nFlyme：手机管家 → 权限管理，允许后台运行与自启动；开发者选项打开「USB 调试」。";
+        }
+        if (brand.contains("nubia") || brand.contains("redmagic") || brand.contains("zte")) {
+            return base + "\nMyOS / RedMagic OS：设置 → 电量管理，关闭对本应用的智能省电；"
+                    + "需要在「开发者选项 → USB 调试」中允许调试授权。";
+        }
+        if (brand.contains("motorola") || brand.contains("lenovo")) {
+            return base + "\nMy UX / ZUI：设置 → 电池 → 应用电池优化，选「不优化」；开发者选项打开「USB 调试」。";
+        }
+        if (brand.contains("sony")) {
+            return base + "\nXperia：设置 → 电池 → 省电优化，把本应用排除；开发者选项打开「USB 调试」。";
+        }
+        if (brand.contains("asus")) {
+            return base + "\nROG UI / ZenUI：设置 → 电池 → 后台管理，选「允许后台运行」；开发者选项打开「USB 调试」。";
+        }
+        if (brand.contains("tecno") || brand.contains("infinix") || brand.contains("itel")
+                || brand.contains("transsion")) {
+            return base + "\nHiOS / XOS：设置 → 应用管理 → 本应用 → 省电策略选「无限制」；开发者选项打开「USB 调试」。";
+        }
+        if (brand.contains("google") || brand.contains("pixel") || brand.contains("nothing")) {
+            return base + "\n原生 Android：无需额外保活设置；开发者选项打开「USB 调试」即可，"
+                    + "Root 需自行刷入 Magisk / KernelSU。";
+        }
+        return base + "\n通用 Android：开发者选项打开「USB 调试」，在电池设置里允许本应用后台运行；"
+                + "若 dumpsys 明细被系统裁剪，应用排行会退化为粗略归因，总量与实时功耗不受影响。";
     }
 
     public int statusInset() {
@@ -1182,7 +1277,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void toast(String s) {
+    public void toast(String s) {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
     }
 }

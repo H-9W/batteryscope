@@ -2,6 +2,52 @@
 
 遵循 [语义化版本](https://semver.org/lang/zh-CN/)；日期为打包日。
 
+## v1.2.2 — 2026-12-06
+
+**本次更新（四条，说人话）**
+
+- **全厂商适配（电池节点）**：`Shell.probeSysDir` 从「只认 battery / bms / primary / Battery / maxfg」改成
+  「先试常见目录（含 sec-battery、fg_battery、battery_charging），找不到就扫 `/sys/class/power_supply/*`」；
+  `readSysfs` 对同一含义的多个文件名依次回退（电压 `voltage_now/voltage_avg/voltage/vbat`、
+  电流 `current_now/current_avg/current/ibat`、温度 `temp/temp_now/batt_temp`、电荷 `charge_counter/charge_now`）；
+  容量 / 设计容量 / 循环次数读不到时再从 `bms` 补读一次。电压按 µV / mV 自动判别，温度兼容 0.1℃、整度与 1e-3℃ 三种单位。
+- **Root 通道加固**：`runAsRootOrShizuku` 统一入口，首次超时或输出为空时停 120ms 再试一次并把超时加 2 秒，
+  针对 OPPO/一加 上 Magisk 被系统冻结、`su` 拉起慢的情况。
+- **厂商保活提示补全**（`MainActivity.vendorHint`）：小米/Redmi/POCO、OPPO/一加/realme、华为/荣耀、vivo/iQOO、
+  三星 One UI、魅族 Flyme、努比亚/红魔、摩托罗拉/联想、索尼 Xperia、华硕 ROG/ZenUI、传音 HiOS/XOS、
+  Pixel/Nothing 原生，各给一条自启动 + USB 调试路径；未识别品牌走通用方案。苹果 iOS 不在支持范围（本应用是 Android APK）。
+- **移除玻璃模糊强度**：按需求删掉设置里的「玻璃模糊强度」行、滑杆与说明文案，`Prefs.blur()` / `K_BLUR` 写入、
+  备份 JSON 的 `blur` 字段一并去掉，`Backdrop` 改用固定 `FIXED_STRENGTH = 0.55` 重建背景；
+  旧备份里带 `blur` 会被忽略，不影响恢复。
+
+**保留上一轮修复**：二级页底部留白 88dp（最后一张卡不被底栏压住）、导出副本 `filesDir` 不可写时退回 `cacheDir`、
+多核验证缺数原因按真实窗口说明。
+
+**版本**：`versionCode` 10 → 11，`versionName` 1.2.1 → 1.2.2。
+
+## v1.2.1 — 2026-12-06
+
+**本次更新（六条，说人话）**
+
+- **新增「导出数据」页**（设置 → 数据 → 导出数据）：二级页先列清楚报告里有什么（应用数、充电条数、采样总数），
+  再导出 HTML；导出时在应用私有目录留一份字节完全相同的副本，「上一次报告」卡显示文件名 / 时间 / 大小，
+  点「查看报告」进**应用内三级页**（`ui/HtmlViewer`，WebView 加载 `file://`），不跳系统浏览器、不用去下载目录翻；
+  「清除记录」只删这份副本与 `Prefs` 三个键，已导出的文件不动。真机已复验：导出 → 打开报告 → 关闭全链路正常。
+- **「这些数字是怎么来的」整页重排**（`ui/DataGuide`）：30 秒版先一句话 + A/B/C/D 四条速览，再逐路
+  「从哪来 / 强在哪 / 弱在哪」，然后「什么时候看哪一路」、电池参数六项、为什么还要三路核对、数据来源、
+  三项自检；全部短句，一屏一个意思。
+- **多核验证页更好读**：校准阶段加进度条与「还差约 N 秒」倒计时；缺数据的那一路直接写原因
+  （B 没 Root / C、D 还要等多少秒）；新增「这一页怎么读」三句；底栏仍可跳「A/B/C/D 是什么」。
+- **详情页去重**：今日逐小时不再自己画一份图（与概览「今日损耗」重复），改成一行入口跳回概览的同一份明细
+  （含小时合计对账）；30 天损耗、电池信息、电池数据核对、充电记录文案同步收短。
+- **玻璃模糊滑杆真正生效**：`Backdrop.build` 的缓存键原来只比尺寸与主题，拖动滑杆不会重算；现在把强度纳入缓存键，
+  半径曲线改为 `1 + 5 × s²`（8–48 px），中段层次清楚，松手即重建。真机 0% → 59% 已确认背景变化。
+- **桌面小组件 / 图标**：页面先显示「小组件 N 个 · 图标已固定 / 未固定」，再给三种放法；新增
+  「刷新图标标题」「立即刷新小组件」两个手动按钮（`PinShortcut.refreshLabel` / `WidgetPush.refresh`）。
+  另修 `HtmlExport` 类尾多了一个 `}` 导致新增方法落在类外、`ExportPage` 缺 `ViewGroup` 导入等编译问题。
+
+**版本历史**：应用内只列这六条（`Version.CHANGES`），`versionCode` 9 → 10。
+
 ## v1.2 — 2026-12-06
 
 **本次更新（尽量说人话）**

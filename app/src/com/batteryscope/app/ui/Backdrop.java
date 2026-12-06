@@ -19,12 +19,16 @@ import com.batteryscope.app.Ui;
 public class Backdrop {
 
     public static final int SCALE = 8;
+    /** 1.2.2：设置里移除模糊强度选项后，统一用这个强度（≈55%，8px 采样下约 26px 视觉半径） */
+    public static final float FIXED_STRENGTH = 0.55f;
     public static Backdrop shared;
 
     private Bitmap blurred;
     private int w, h;
     private boolean dark;
     private boolean ok;
+    /** 1.2.1：上一次的强度，强度变了必须重算（原来只看尺寸/主题，拖滑杆没反应） */
+    private float lastStrength = -1f;
 
     public Bitmap blurred() {
         return blurred;
@@ -37,10 +41,12 @@ public class Backdrop {
 
     public void build(int width, int height, float strength) {
         if (width <= 0 || height <= 0) return;
-        if (blurred != null && w == width && h == height && dark == C.dark) return;
+        if (blurred != null && w == width && h == height && dark == C.dark
+                && Math.abs(lastStrength - strength) < 0.04f) return;
         w = width;
         h = height;
         dark = C.dark;
+        lastStrength = strength;
 
         int sw = Math.max(8, width / SCALE);
         int sh = Math.max(8, height / SCALE);
@@ -51,8 +57,11 @@ public class Backdrop {
 
         Bitmap out = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888);
         Canvas oc = new Canvas(out);
-        float radius = 2.0f + 7.0f * strength;
-        Blur.boxBlur(small, (int) Math.max(2, radius));
+        // 1.2.1：半径曲线放平缓。原来是 2..9（放大 8 倍等于 16..72px），
+        // 滑到 100% 时整块背景糊成一片；现在 1..6（约 8..48px），中段区分更明显。
+        float s = Math.max(0f, Math.min(1f, strength));
+        float radius = 1.0f + 5.0f * s * s;
+        Blur.boxBlur(small, (int) Math.max(1, Math.round(radius)));
         oc.drawBitmap(small, 0, 0, null);
         small.recycle();
         if (blurred != null) blurred.recycle();
@@ -87,7 +96,7 @@ public class Backdrop {
         c.drawRect(0, 0, width, height, p);
         p.setShader(null);
 
-        int a = (int) (C.blobAlpha * (0.55f + 0.45f * (Prefs.blur() / 100f)));
+        int a = (int) (C.blobAlpha * 0.80f);   // 1.2.2：模糊强度改为固定
         blob(c, width * 0.10f, -height * 0.03f, width * 0.85f, C.blobA, a);
         blob(c, width * 0.98f, height * 0.08f, width * 0.78f, C.blobB, (int) (a * 0.9f));
         blob(c, width * 0.92f, height * 0.58f, width * 0.8f, C.blobC, (int) (a * 0.72f));

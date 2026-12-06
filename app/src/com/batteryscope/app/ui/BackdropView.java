@@ -15,7 +15,7 @@ public class BackdropView extends View {
     public void rebuild() {
         if (getWidth() > 0 && getHeight() > 0) {
             if (Backdrop.shared == null) Backdrop.shared = new Backdrop();
-            Backdrop.shared.build(getWidth(), getHeight(), Prefs.blur() / 100f);
+            Backdrop.shared.build(getWidth(), getHeight(), Backdrop.FIXED_STRENGTH);
         }
         invalidate();
     }
@@ -30,7 +30,7 @@ public class BackdropView extends View {
     protected void onDraw(Canvas c) {
         if (getWidth() <= 0 || getHeight() <= 0) return;
         if (Backdrop.shared == null) Backdrop.shared = new Backdrop();
-        Backdrop.shared.build(getWidth(), getHeight(), Prefs.blur() / 100f);
+        Backdrop.shared.build(getWidth(), getHeight(), Backdrop.FIXED_STRENGTH);
         Backdrop.shared.draw(c, getWidth(), getHeight());
     }
 }

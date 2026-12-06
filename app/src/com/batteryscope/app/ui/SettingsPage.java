@@ -22,8 +22,6 @@ public class SettingsPage extends Page {
 
     private LinearLayout actBox;
     private LinearLayout dataBox;
-    private TextView blurVal;
-    private Slide blurSlide;
 
     private static final String[] INTERVALS = {"1 秒", "5 秒", "10 秒", "1 分钟"};
     private static final int[] INTERVAL_SEC = {1, 5, 10, 60};
@@ -67,36 +65,8 @@ public class SettingsPage extends Page {
         ilp.topMargin = Ui.dp(8);
         app.addView(ic, ilp);
 
-        app.addView(divider());
-
-        LinearLayout br = Ui.row(ctx);
-        br.addView(Ui.tv(ctx, "玻璃模糊强度", 13, Ui.REG, C.text2));
-        View f2 = new View(ctx);
-        br.addView(f2, Ui.lpw(1));
-        blurVal = Ui.tv(ctx, Prefs.blur() + "%", 12.5f, Ui.SEMI, C.accent);
-        br.addView(blurVal);
-        app.addView(br);
-
-        // 自绘滑杆：原生 SeekBar 的 thumb 在 0% / 100% 会被控件边界裁掉一半
-        blurSlide = new Slide(ctx);
-        blurSlide.max(100).listener(new Slide.Listener() {
-            @Override
-            public void onProgress(int value, boolean fromUser) {
-                blurVal.setText(value + "%");
-            }
-
-            @Override
-            public void onCommit(int value) {
-                Prefs.blur(value);
-                host.refreshBackdrop();
-            }
-        });
-        blurSlide.setProgress(Prefs.blur(), false);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(40));
-        slp.topMargin = Ui.dp(2);
-        app.addView(blurSlide, slp);
-
+        // 1.2.2：按需求移除「玻璃模糊强度」设置，改为固定强度（GlassCard/Backdrop 用常量），
+        // 界面不再暴露这一项，也不再写 blur 偏好。
         app.addView(divider());
 
         LinearLayout tr = Ui.row(ctx);
@@ -215,10 +185,10 @@ public class SettingsPage extends Page {
         dataBox = Ui.column(ctx);
         dc.addView(dataBox);
         LinearLayout btns = Ui.row(ctx);
-        TextView exp = smallButton("导出 HTML", true, new Runnable() {
+        TextView exp = smallButton("导出数据", true, new Runnable() {
             @Override
             public void run() {
-                host.exportHtml();
+                ExportPage.open(host);
             }
         });
         TextView clr = smallButton("清空数据", false, new Runnable() {
@@ -236,8 +206,9 @@ public class SettingsPage extends Page {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         bpl.topMargin = Ui.dp(8);
         dc.addView(btns, bpl);
-        TextView expHint = Ui.tv(ctx, "导出为单个 HTML 文件，保存在「下载/电量检测导出/」文件夹，"
-                + "浏览器直接打开即可查看全部图表", 11.5f, Ui.REG, C.text3);
+        TextView expHint = Ui.tv(ctx, "「导出数据」里能看到报告包含哪些内容、导出 HTML，"
+                + "还能直接打开上一次导出的报告（应用内查看，不用去下载目录翻），"
+                + "导出文件统一在「下载/电量检测导出/」。", 11.5f, Ui.REG, C.text3);
         expHint.setLineSpacing(Ui.dpf(3), 1f);
         LinearLayout.LayoutParams ehlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);

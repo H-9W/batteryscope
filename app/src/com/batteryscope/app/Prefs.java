@@ -15,6 +15,10 @@ public final class Prefs {
     public static final String K_SERVICE = "service_on";
     public static final String K_MULTICORE = "multi_core";   // 多核验证（默认开）
     public static final String K_LAST_STATS = "last_stats";  // 上次解析 batterystats 的毫秒
+    // 1.2.1：上一次导出的报告（应用内留一份副本，方便直接打开看，不用去文件管理器找）
+    public static final String K_LAST_HTML_NAME = "last_html_name";
+    public static final String K_LAST_HTML_AT = "last_html_at";
+    public static final String K_LAST_HTML_SIZE = "last_html_size";
 
     private Prefs() {
     }
@@ -39,13 +43,7 @@ public final class Prefs {
         sp.edit().putInt(K_INTERVAL, v).apply();
     }
 
-    public static int blur() {
-        return sp.getInt(K_BLUR, 60);
-    }
-
-    public static void blur(int v) {
-        sp.edit().putInt(K_BLUR, v).apply();
-    }
+    // 1.2.2：模糊强度已从设置移除，固定为 Backdrop.FIXED_STRENGTH，不再读写该键。
 
     public static boolean overlay() {
         return sp.getBoolean(K_OVERLAY, false);
@@ -86,5 +84,30 @@ public final class Prefs {
 
     public static void lastStats(long v) {
         sp.edit().putLong(K_LAST_STATS, v).apply();
+    }
+
+    // ---------------------------------------------------------- 上次导出的报告
+
+    public static void lastHtml(String name, long at, long size) {
+        sp.edit().putString(K_LAST_HTML_NAME, name)
+                .putLong(K_LAST_HTML_AT, at)
+                .putLong(K_LAST_HTML_SIZE, size)
+                .apply();
+    }
+
+    public static String lastHtmlName() {
+        return sp.getString(K_LAST_HTML_NAME, "");
+    }
+
+    public static long lastHtmlAt() {
+        return sp.getLong(K_LAST_HTML_AT, 0L);
+    }
+
+    public static long lastHtmlSize() {
+        return sp.getLong(K_LAST_HTML_SIZE, 0L);
+    }
+
+    public static void clearLastHtml() {
+        sp.edit().remove(K_LAST_HTML_NAME).remove(K_LAST_HTML_AT).remove(K_LAST_HTML_SIZE).apply();
     }
 }

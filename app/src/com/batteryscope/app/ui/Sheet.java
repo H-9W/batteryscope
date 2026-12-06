@@ -34,6 +34,7 @@ public class Sheet {
     private final LinearLayout headBox;
     private final ScrollView scroll;
     private final LinearLayout footer;
+    private final LinearLayout body;
     private final int topInset;
     private boolean closed;
 
@@ -50,6 +51,7 @@ public class Sheet {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         LinearLayout body = Ui.column(h);
+        this.body = body;
         layer.addView(body, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -105,7 +107,7 @@ public class Sheet {
         scroll.setOverScrollMode(ScrollView.OVER_SCROLL_NEVER);
         col = Ui.column(h);
         col.setGravity(Gravity.TOP);
-        col.setPadding(p, Ui.dp(8), p, Ui.dp(20));
+        col.setPadding(p, Ui.dp(8), p, Ui.dp(88));
         col.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         scroll.addView(col, new FrameLayout.LayoutParams(
@@ -139,8 +141,22 @@ public class Sheet {
         return this;
     }
 
-    public void add(View v, int topDp) {
+    /**
+     * 用一块固定高度、自己滚动的视图（例如 WebView）替换正文滚动区。
+     *
+     * <p>HTML 报告预览不能塞进外层 ScrollView：WebView 自己就会滚，两层嵌套会互相抢手势，
+     * 而且报告很长时外层也会跟着被拉高。这里把正文滚动区隐藏，换成 weight=1 的视图。</p>
+     */
+    public void fill(View v) {
+        scroll.setVisibility(View.GONE);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0);
+        lp.weight = 1f;
+        int idx = body.indexOfChild(footer);
+        body.addView(v, idx < 0 ? body.getChildCount() : idx, lp);
+    }
+
+    public void add(View v, int topDp) {        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = Ui.dp(topDp);
         lp.weight = 0f;            // 明确不参与剩余空间分配，否则会被拉成整屏高

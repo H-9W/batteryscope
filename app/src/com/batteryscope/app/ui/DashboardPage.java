@@ -470,14 +470,55 @@ public class DashboardPage extends Page {
                         hero.addView(vv);
                         TextView sub = s.text("有效源 " + r.count + " / " + PowerVerify.N
                                 + " · 最大跨度 " + Fmt.power(r.spread / 1000.0)
-                                + "\n已采集 " + (r.samples * 4) + " 秒 · 样本 " + r.samples
-                                + " 帧 · 历史覆盖 " + r.histSec + " 秒"
-                                + (r.warming ? "（不足 24 秒，暂不出结论）" : ""), 11.5f, C.text3);
+                                + "\n样本 " + r.samples + " 帧 · 历史覆盖 " + r.histSec + " 秒", 11.5f, C.text3);
                         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                         slp.topMargin = Ui.dp(3);
                         hero.addView(sub, slp);
+
+                        // 1.2.1：校准阶段给一条进度条，不再只写一句「不足 24 秒」
+                        if (r.warming) {
+                            int done = Math.min(6, Math.max(0, r.samples));
+                            LinearLayout bar = Ui.row(ctx);
+                            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(5));
+                            blp.topMargin = Ui.dp(10);
+                            bar.setBackground(Shapes.round(C.withAlpha(C.text3, 0.22f), 3));
+                            View fill = new View(ctx);
+                            fill.setBackground(Shapes.round(C.accent, 3));
+                            bar.addView(fill, new LinearLayout.LayoutParams(0, Ui.dp(5),
+                                    Math.max(0.02f, done / 6f)));
+                            hero.addView(bar, blp);
+                            if (done < 6) {
+                                TextView cd = s.text("校准中 · 还差约 " + (24 - done * 4)
+                                        + " 秒出结论（要连续 24 秒才够判断）", 10.5f, C.text3);
+                                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                                clp.topMargin = Ui.dp(6);
+                                hero.addView(cd, clp);
+                            } else {
+                                TextView cd = s.text("样本够了，但历史覆盖还不足 45 秒：这一轮先看量级，"
+                                        + "结论要等后台采样攒够", 10.5f, C.text3);
+                                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                                clp.topMargin = Ui.dp(6);
+                                hero.addView(cd, clp);
+                            }
+                        }
                         s.add(hero, 2);
+
+                        // 1.2.1：第一次进来的人不知道该看哪一行，这里给三句读法
+                        GlassCard how = s.card(26, 16);
+                        how.addView(Ui.tv(ctx, "这一页怎么读", 13.5f, Ui.SEMI, C.text));
+                        how.addView(Ui.tv(ctx, "① 先看上面的综合值 —— 几路对得上，它就是结论", 11.5f,
+                                Ui.REG, C.text2));
+                        how.addView(Ui.tv(ctx, "② 再看四路读数，谁的抖动小、窗口长，就更可信", 11.5f,
+                                Ui.REG, C.text2));
+                        how.addView(Ui.tv(ctx, "③ 最后看两两偏差：绿色（≤15%）说明两路说的是同一件事", 11.5f,
+                                Ui.REG, C.text2));
+                        s.add(how, 8);
 
                         s.section("四路读数", "窗口 · 抖动 · 偏差");
                         GlassCard list = s.card(24, 16);
@@ -498,8 +539,18 @@ public class DashboardPage extends Page {
                                 if (r.win[i] > 0) detail += " · " + Math.round(r.win[i]) + "s 窗口";
                                 if (r.sigma[i] > 0) detail += " · 抖动 ±" + Fmt.power(r.sigma[i] / 1000.0);
                             } else {
-                                detail = i == PowerVerify.B && Shell.mode() != Shell.Mode.ROOT
-                                        ? "需要 Root 或 Shizuku" : "累积中";
+                                // 1.2.1：这一路为什么没有数，直接写出来，别只留一个「累积中」
+                                if (i == PowerVerify.B) {
+                                    detail = Shell.mode() == Shell.Mode.ROOT
+                                            ? "读不到电池节点，换一次 Root 授权后再试"
+                                            : "需要 Root 或 Shizuku 才能读电池节点";
+                                } else if (i == PowerVerify.C) {
+                                    detail = "窗口要 3–10 分钟，先把 A/B 看着，攒够自动出数";
+                                } else if (i == PowerVerify.D) {
+                                    detail = "窗口要 90 秒（至少 20 秒），正在攒样本";
+                                } else {
+                                    detail = "累积中";
+                                }
                             }
                             mid.addView(Ui.tv(ctx, detail, 10.5f, Ui.REG, C.text3));
                             row.addView(mid, Ui.lpw(1));
@@ -756,7 +807,7 @@ public class DashboardPage extends Page {
     }
 
     /** 今日损耗明细（二级页面）：24 小时柱、组件占比、与昨天/近 7 天对比 */
-    private void lossDetail() {
+    void lossDetail() {
         final Repo.DayBar today = repo.dayBar(LocalDate.now());
         final Repo.DayBar y = repo.dayBar(LocalDate.now().minusDays(1));
         final List<Repo.DayBar> bars = repo.bars(7);

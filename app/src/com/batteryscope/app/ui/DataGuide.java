@@ -10,21 +10,18 @@ import com.batteryscope.app.C;
 import com.batteryscope.app.Ui;
 
 /**
- * 「这些数字是怎么来的」—— 1.2 新增的说明页。
+ * 「这些数字是怎么来的」—— 1.2 新增、1.2.1 重排的说明页。
  *
- * <p>多核验证、健康度、循环次数这些东西，原来只在设置页的“统计口径”里塞了几行术语，
- * 普通用户看不懂，也分不清「系统说电池良好」和「应用说健康度 83%」到底谁对。
- * 这一页全部用大白话：每一路数据是干什么的、怎么拿到的、为什么会不一样、
- * 怎么自己验证一遍。</p>
+ * <p>重排思路：先给 30 秒版（四路各一句话），再给每一路的「从哪来 / 强在哪 / 弱在哪」，
+ * 然后才是电池参数与采集方式。原来一屏接一屏的长段落，很容易看两句就划走。</p>
  */
 public final class DataGuide {
 
     private DataGuide() {
     }
 
-    /** 在宿主上打开说明页 */
     public static void open(final MainActivity host) {
-        host.openSheet(new Sheet(host, "这些数字是怎么来的", "多核验证 · 电池参数 · 采集方式")
+        host.openSheet(new Sheet(host, "这些数字是怎么来的", "30 秒看懂 · 不用记术语")
                 .body(new Sheet.Body() {
                     @Override
                     public void build(final Sheet s) {
@@ -34,145 +31,120 @@ public final class DataGuide {
     }
 
     private static void buildContent(final MainActivity host, final Sheet s) {
-        // ---------------------------------------------------------- 开场
-        GlassCard intro = s.card(26, 16);
-        intro.addView(Ui.tv(host, "先说清楚：这个应用在看三件事", 14, Ui.SEMI, C.text));
-        TextView t = s.text("① 现在正在用多少电（功率 / 电压 / 电流，每秒更新）；\n"
-                + "② 这块电池现在还能装多少电（容量、健康度、循环次数）；\n"
-                + "③ 这些电被谁用掉了（应用排行、屏幕 / 处理器等分项）。\n"
-                + "下面按这三件事分别说，尽量不用术语。", 12, C.text2);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+        // ---------------------------------------------------------- 30 秒版
+        GlassCard quick = s.card(28, 18);
+        quick.strong(true);
+        quick.addView(Ui.tv(host, "一句话", 12, Ui.REG, C.text3));
+        quick.addView(Ui.value(host, "同一个功率，用四个办法各算一遍", 20));
+        TextView qt = s.text("手机里没有一个「绝对准」的功率表，每个来源都有各自的毛病。"
+                + "四个一起算，三个对得上就说明这个数是真的；只有一个说得很离谱，那多半是它出错了。",
+                12, C.text2);
+        LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = Ui.dp(8);
-        intro.addView(t, lp);
-        s.add(intro, 2);
+        qlp.topMargin = Ui.dp(8);
+        quick.addView(qt, qlp);
+        s.add(quick, 2);
 
-        // ---------------------------------------------------------- 多核验证
-        s.section("多核验证是干什么的", "四路互相核对");
-        GlassCard why = s.card(26, 16);
-        why.addView(Ui.tv(host, "一句话：怕一路读数不准，所以用四个独立来源算同一个功率", 13.5f,
-                Ui.SEMI, C.text));
-        TextView w = s.text("手机里没有一个「绝对正确」的功率表。系统自己报的电流、电池驱动给的电流、"
-                + "电池电量仓掉电的速度，都是估算，各有各的毛病。四个来源一起算，"
-                + "如果三个都指向 1.1 W，那就基本可以确定是 1.1 W；如果只有一个说 3 W，"
-                + "那多半是这一路出问题了 —— 这就是「一致性」分数的意义。", 12, C.text2);
-        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        wlp.topMargin = Ui.dp(8);
-        why.addView(w, wlp);
-        s.add(why, 2);
+        GlassCard badges = s.card(26, 16);
+        badges.addView(quickRow(host, C.accent, "A", "系统自己报的电流", "随时都有，但有的机型报得不准"));
+        badges.addView(quickRow(host, C.accentAlt, "B", "直接问电池驱动", "最接近真实，需要 Root / Shizuku"));
+        badges.addView(quickRow(host, C.green, "C", "看电量仓掉得多快（几分钟）", "不怕瞬时抖动，要等窗口"));
+        badges.addView(quickRow(host, C.orange, "D", "看电量仓掉得多快（1–1.5 分钟）", "反应快，容易被充电脉冲带偏"));
+        s.add(badges, 10);
 
-        GlassCard src = s.card(26, 16);
-        src.addView(Ui.tv(host, "四路分别是什么", 14, Ui.SEMI, C.text));
-        src.addView(srcRow(host, s, C.accent, "A 框架服务",
-                "系统自己报的电流 × 电压。随时都有，但有些机型（尤其厂商定制系统）报的电流是糊弄人的，"
-                        + "所以这一路一旦明显离谱，会自动改用系统电量仓来算，并标注「积分」。"));
+        // ---------------------------------------------------------- 每一路
+        s.section("四路分别是什么", "从哪来 · 强在哪 · 弱在哪");
+        s.add(srcCard(host, s, C.accent, "A 框架服务",
+                "系统电池服务报的电流 × 电压。",
+                "不用 Root，所有手机都有；切页、退后台也不会断。",
+                "部分厂商系统的电流是糊弄人的，一旦明显离谱会自动改用系统电量仓来算，并标「积分」。"), 8);
+        s.add(srcCard(host, s, C.accentAlt, "B 系统节点",
+                "直接读电池驱动暴露的 current_now / voltage_now。",
+                "最贴近电池真实电流，充电、放电都准。",
+                "读数会来回跳，所以取最近十几帧平均；没有 Root 或 Shizuku 时这一路是空的。"), 8);
+        s.add(srcCard(host, s, C.green, "C 电荷积分（长窗）",
+                "不看电流，看电量仓在最近几分钟里少了多少电，再除以时间。",
+                "不怕瞬时抖动，适合看「这一段时间平均用多少」。",
+                "要等几分钟才有数；满电静置时电量仓不动，会显示「静止 · 0 W」。"), 8);
+        s.add(srcCard(host, s, C.orange, "D 短窗差分",
+                "同一个电量仓，只看最近 1–1.5 分钟（最短 20 秒）。",
+                "反应快，刚打开游戏、刚插上充电这种突变它能立刻反映出来。",
+                "窗口短，容易被充电时的脉冲带偏，所以只当参考。"), 8);
 
-        src.addView(srcRow(host, s, C.accentAlt, "B 系统节点",
-                "直接问电池驱动要 current_now / voltage_now，最接近电池真实情况。"
-                        + "需要 Root 或 Shizuku；缺点是读数本身在跳，所以取最近十几帧的平均。"));
-
-        src.addView(srcRow(host, s, C.green, "C 电荷积分（长窗）",
-                "不算电流，改看「电量仓」在最近几分钟里掉了多少电，再除以时间。"
-                        + "好处是不怕瞬时抖动；坏处是要等几分钟才有一个数，适合看整体水平。"));
-
-        src.addView(srcRow(host, s, C.orange, "D 短窗差分",
-                "同一个电量仓，只看最近一分钟。反应快，能抓到「刚打开游戏」这种突变；"
-                        + "但也更容易被充电时的脉冲带偏。"));
-        s.add(src, 10);
-
-        GlassCard diff = s.card(26, 16);
-        diff.addView(Ui.tv(host, "为什么四个数会对不上", 14, Ui.SEMI, C.text));
-        TextView d = s.text("· 瞬时 vs 净值：A、B 量的是「此刻流过的电流」，C、D 量的是"
-                + "「这段时间搬进去多少电」。插着 USB 涓流充电时，前者天然高于后者，这属于正常。\n"
-                + "· 电量仓有量化台阶：电池按 1 mAh 一格记账，短窗口里可能一格都没动，"
-                + "这时 C、D 会显示「累积中」，不是坏了。\n"
-                + "· 计数器会漂：电量仓的「满电量」是内核自己学的，用久了会偏；"
-                + "所以应用同时保留「满充容量」与「会话实测」两套数据互相验。", 12, C.text2);
-        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        dlp.topMargin = Ui.dp(8);
-        diff.addView(d, dlp);
-        s.add(diff, 10);
+        s.section("什么时候看哪一路", "照这个用就不会纠结");
+        GlassCard pick = s.card(26, 16);
+        pick.addView(useRow(host, "想知道现在到底用多少电", "看 B；没有 Root 就看 A"));
+        pick.addView(useRow(host, "想比较这段时间的平均功耗", "看 C"));
+        pick.addView(useRow(host, "刚打开一个大应用，想看它多费电", "看 D 的变化，再用 B 确认"));
+        pick.addView(useRow(host, "几路对不上", "先看是不是插着电源：充电时瞬时值天然高于净值"));
+        s.add(pick, 8);
 
         // ---------------------------------------------------------- 电池参数
-        s.section("电池那几行参数是什么", "健康度为什么会和系统不一样");
+        s.section("电池那几行是什么", "最容易看错的地方");
         GlassCard bat = s.card(26, 16);
-        bat.addView(infoBlock(host, s, "满充容量", "这块电池现在从 0 充满，实际能装进去多少电。"
-                + "这个数是电池管理芯片根据每次充放电自己学出来的，不是厂家写死的。"));
-        bat.addView(infoBlock(host, s, "设计容量", "出厂标称的容量，比如 5.00 Ah。它是「新电池应该有的样子」。"));
-        bat.addView(infoBlock(host, s, "健康度", "满充容量 ÷ 设计容量。比如 4.13 ÷ 5.00 ≈ 83%，"
-                + "意思是新电池能装 5 Ah，现在只装得下 4.13 Ah。数字越低，续航越短。"));
-        bat.addView(infoBlock(host, s, "循环次数", "完整充放一次算一次（比如从 0 到 100 再回到 0）。"
-                + "565 次大约相当于每天一充用一年半。"));
-        bat.addView(infoBlock(host, s, "电池技术", "电芯类型，常见的是 Li-poly（锂聚合物）、Li-ion（锂离子）。"));
-        bat.addView(infoBlock(host, s, "电池状态", "这是**安全等级**：良好 / 过热 / 过冷 / 电压过高。"
-                + "它看的是现在充电安不安全，不代表电芯还剩多少容量。"
-                + "所以「系统显示良好」和「健康度 83%」可以同时成立，并不矛盾。"));
-        s.add(bat, 10);
+        bat.addView(infoBlock(host, s, "满充容量", "这块电池现在从 0 充满实际能装多少电。"
+                + "是电池芯片每次充放电自己学出来的，不是厂家写死的。"));
+        bat.addView(infoBlock(host, s, "设计容量", "出厂标称容量，比如 5.00 Ah，是「新电池该有的样子」。"));
+        bat.addView(infoBlock(host, s, "容量健康度", "满充容量 ÷ 设计容量。新电池 5.00 Ah，现在只能装 4.13 Ah，"
+                + "就是 83%。数字越低，续航越短。"));
+        bat.addView(infoBlock(host, s, "系统状态", "这是安全等级：良好 / 过热 / 过冷 / 电压过高。"
+                + "它只看充电安不安全，不代表还剩多少容量 —— 所以「系统说良好」和「健康度 83%」可以同时成立。"));
+        bat.addView(infoBlock(host, s, "循环次数", "完整充放一次算一次。565 次大约等于每天一充用一年半。"));
+        bat.addView(infoBlock(host, s, "电池技术", "电芯类型，常见 Li-poly（锂聚合物）、Li-ion（锂离子）。"));
+        s.add(bat, 8);
 
-        GlassCard hw = s.card(26, 16);
-        hw.addView(Ui.tv(host, "那到底以哪个为准？", 14, Ui.SEMI, C.text));
-        TextView h = s.text("看容量衰减，以「健康度」为准；看充电安全，以「电池状态」为准。"
-                + "应用里点「电池数据核对」，会把三套独立算法都摆出来：\n"
-                + "① 内核学习到的满充容量；\n"
-                + "② 电量仓 ÷ 当前百分比（比例推定）；\n"
-                + "③ 历史充电会话「充进去多少 mAh ÷ 涨了几个百分点」。\n"
-                + "三路接近就标「高可信」；只有一路可用就标「中」；互相打架会直接说明以谁为准，"
-                + "不会含糊地丢一个百分比给你。", 12, C.text2);
-        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+        GlassCard audit = s.card(26, 16);
+        audit.addView(Ui.tv(host, "为什么还要「电池数据核对」", 13.5f, Ui.SEMI, C.text));
+        TextView at = s.text("容量是电池芯片「学」出来的，会漂。所以详情页把三套算法摆在一起："
+                + "① 芯片学的满充容量；② 电量仓 ÷ 当前百分比；③ 历次充电「充进去多少 ÷ 涨了几个点」。"
+                + "三路接近 → 高可信；只有一路 → 中；互相打架 → 直接告诉你以谁为准。", 11.5f, C.text2);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hlp.topMargin = Ui.dp(8);
-        hw.addView(h, hlp);
-        s.add(hw, 10);
+        alp.topMargin = Ui.dp(6);
+        audit.addView(at, alp);
+        s.add(audit, 8);
 
-        // ---------------------------------------------------------- 采集与真实性
-        s.section("数据是怎么拿到的", "只读，不联网");
+        // ---------------------------------------------------------- 数据怎么来 + 真实性
+        s.section("数据怎么来的", "只读，不联网");
         GlassCard how = s.card(26, 16);
-        how.addView(infoBlock(host, s, "系统框架", "Android 的 BatteryManager / 电量广播。不需要 Root，"
-                + "所有手机都有，但精度取决于厂商实现。"));
-        how.addView(infoBlock(host, s, "系统文件（sysfs）", "电池驱动直接暴露的数值，比如电压、电流、温度、"
-                + "满充容量、循环次数。需要 Root 或 Shizuku，应用只读不写。"));
-        how.addView(infoBlock(host, s, "系统用电统计（batterystats）", "系统自己按应用算的耗电。"
-                + "应用只读取这份统计做差，不修改系统设置。"));
-        how.addView(infoBlock(host, s, "本机数据库", "上面三样拿到的数据存在手机里，"
-                + "只在你点「导出 / 备份」时才写文件，没有任何联网行为。"));
-        s.add(how, 10);
+        how.addView(infoBlock(host, s, "系统框架", "Android 的电池广播（电量、电压、温度、充电状态）。不需要 Root。"));
+        how.addView(infoBlock(host, s, "电池驱动文件", "电压 / 电流 / 温度 / 满充容量 / 循环次数，应用只读不写。"
+                + "需要 Root 或 Shizuku。"));
+        how.addView(infoBlock(host, s, "系统用电统计", "系统按应用算的耗电，应用只读这份统计做差，不改系统设置。"));
+        how.addView(infoBlock(host, s, "本机数据库", "上面三样存在手机里，只有你点导出 / 备份时才写文件。"));
+        s.add(how, 8);
 
         GlassCard real = s.card(26, 16);
-        real.addView(Ui.tv(host, "怎么保证数字不瞎编", 14, Ui.SEMI, C.text));
-        TextView r = s.text("· 每行数据都标了来源（框架 / 直读 / 积分 / 分窗），不混在一起充数。\n"
-                + "· 明显不合理的读数直接丢掉：电压低于 1 V 或高于 60 V、容量比例小于 50% 或大于 125%、"
-                + "单次差分超过 5000 mAh、峰值功率超过 30 W 且高于均值 3 倍。\n"
-                + "· 读不到就显示「--」或「累积中」，不会用 0 或猜测值代替。\n"
-                + "· 关键结论（健康度、功率）都用多路交叉，不是单点读数。", 12, C.text2);
+        real.addView(Ui.tv(host, "怎么保证不瞎编", 13.5f, Ui.SEMI, C.text));
+        TextView rt = s.text("· 每行都标来源（直读 / 积分 / 分窗 / 静止），不混在一起充数。\n"
+                + "· 明显不合理的直接丢：电压 <1 V 或 >60 V、容量比例 <50% 或 >125%、"
+                + "单次差分 >5000 mAh、峰值 >30 W 且高于均值 3 倍。\n"
+                + "· 读不到就显示「--」或「累积中」，不用 0 或猜的数顶上。\n"
+                + "· 关键结论（功率、健康度）都走多路交叉，不看单点。", 11.5f, C.text2);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp.topMargin = Ui.dp(8);
-        real.addView(r, rlp);
-        s.add(real, 10);
+        rlp.topMargin = Ui.dp(6);
+        real.addView(rt, rlp);
+        s.add(real, 8);
 
-        // ---------------------------------------------------------- 自己验证
-        s.section("你可以自己验证", "四个办法");
+        s.section("你可以自己验", "三步就够");
         GlassCard chk = s.card(26, 16);
-        chk.addView(infoBlock(host, s, "① 对比系统设置", "设置 → 电池 → 电池健康 / 更多电池信息，"
-                + "看系统给的容量与状态，和这里对一下。"));
-        chk.addView(infoBlock(host, s, "② 完整充放一次", "从 20% 以下充到 100%，再看健康度和"
-                + "「充电会话推定容量」是否稳定；连续几次都稳定，说明读数可信。"));
-        chk.addView(infoBlock(host, s, "③ 看三路是否一致", "详情页 →「电池数据核对」，"
-                + "三路估算接近就是高可信。"));
-        chk.addView(infoBlock(host, s, "④ 换一个工具对照", "任何能读 sysfs 的工具看 charge_full / "
-                + "charge_full_design，应该和这里显示的一致。"));
-        s.add(chk, 10);
+        chk.addView(useRow(host, "① 对比系统设置", "设置 → 电池 → 电池健康 / 更多电池信息，对一下容量与状态"));
+        chk.addView(useRow(host, "② 完整充放一次", "从 20% 以下充到 100%，看「容量健康度」和「充电会话推定」是否稳定"));
+        chk.addView(useRow(host, "③ 看三路是否一致", "详情页 →「电池数据核对」，三路接近就是高可信"));
+        s.add(chk, 8);
 
-        // ---------------------------------------------------------- 收尾
-        GlassCard end = s.card(26, 16);
-        TextView e = s.text("还有哪里看不懂，直接在应用里点「数据是怎么来的」重看这一页；"
-                + "所有口径都以这一页为准，设置页只放简版。", 11.5f, C.text3);
-        end.addView(e);
-        s.add(end, 12);
+        GlassCard foot = s.card(24, 16);
+        foot.addView(s.text("这一页只讲人话；具体算法与阈值在 README 的「设计细节」里，"
+                + "应用里所有口径都以这一页为准。", 11, C.text3));
+        s.add(foot, 10);
 
-        s.primaryAction("知道了", new Runnable() {
+        s.pairActions("回概览看多核验证", new Runnable() {
+            @Override
+            public void run() {
+                s.close();
+            }
+        }, "知道了", new Runnable() {
             @Override
             public void run() {
                 s.close();
@@ -180,23 +152,68 @@ public final class DataGuide {
         });
     }
 
-    private static View srcRow(MainActivity host, Sheet s, int color, String title, String desc) {
-        LinearLayout box = Ui.row(host);
-        box.setPadding(0, Ui.dp(9), 0, 0);
-        View dot = new View(host);
-        dot.setBackground(Shapes.round(color, 5));
-        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(Ui.dp(9), Ui.dp(9));
-        dlp.topMargin = Ui.dp(4);
-        dlp.rightMargin = Ui.dp(9);
-        box.addView(dot, dlp);
-        LinearLayout col = Ui.column(host);
-        col.addView(Ui.tv(host, title, 13, Ui.SEMI, C.text));
-        TextView d = s.text(desc, 11.5f, C.text2);
+    // ---------------------------------------------------------------- 小部件
+
+    private static View quickRow(MainActivity host, int color, String letter, String what, String why) {
+        LinearLayout r = Ui.row(host);
+        r.setPadding(0, Ui.dp(7), 0, Ui.dp(7));
+        TextView chip = Ui.tv(host, letter, 12, Ui.SEMI, 0xFFFFFFFF);
+        chip.setGravity(Gravity.CENTER);
+        chip.setBackground(Shapes.gradient(color, C.withAlpha(color, 0.75f), 9,
+                android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT));
+        r.addView(chip, new LinearLayout.LayoutParams(Ui.dp(26), Ui.dp(26)));
+        LinearLayout mid = Ui.column(host);
+        mid.setPadding(Ui.dp(10), 0, 0, 0);
+        mid.addView(Ui.tv(host, what, 12.5f, Ui.SEMI, C.text));
+        mid.addView(Ui.tv(host, why, 10.5f, Ui.REG, C.text3));
+        r.addView(mid, Ui.lpw(1));
+        return r;
+    }
+
+    private static View srcCard(MainActivity host, Sheet s, int color, String title,
+                                String from, String good, String bad) {
+        GlassCard card = s.card(26, 16);
+        LinearLayout h = Ui.row(host);
+        TextView chip = Ui.tv(host, title.substring(0, 1), 11, Ui.SEMI, 0xFFFFFFFF);
+        chip.setGravity(Gravity.CENTER);
+        chip.setBackground(Shapes.round(color, 9));
+        h.addView(chip, new LinearLayout.LayoutParams(Ui.dp(22), Ui.dp(22)));
+        TextView t = Ui.tv(host, title, 13.5f, Ui.SEMI, C.text);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.leftMargin = Ui.dp(8);
+        h.addView(t, tlp);
+        card.addView(h);
+        card.addView(tagLine(host, "从哪来", from));
+        card.addView(tagLine(host, "强在哪", good));
+        card.addView(tagLine(host, "弱在哪", bad));
+        return card;
+    }
+
+    private static View tagLine(MainActivity host, String tag, String text) {
+        LinearLayout r = Ui.row(host);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.topMargin = Ui.dp(3);
-        col.addView(d, tlp);
-        box.addView(col, Ui.lpw(1));
+        lp.topMargin = Ui.dp(6);
+        r.setLayoutParams(lp);
+        TextView t = Ui.tv(host, tag, 10.5f, Ui.SEMI, C.text3);
+        r.addView(t, new LinearLayout.LayoutParams(Ui.dp(46),
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView v = Ui.tv(host, text, 11.5f, Ui.REG, C.text2);
+        v.setLineSpacing(Ui.dpf(2), 1f);
+        r.addView(v, Ui.lpw(1));
+        return r;
+    }
+
+    private static View useRow(MainActivity host, String when, String how) {
+        LinearLayout box = Ui.column(host);
+        box.setPadding(0, Ui.dp(7), 0, Ui.dp(7));
+        box.addView(Ui.tv(host, when, 12.5f, Ui.SEMI, C.text));
+        TextView h = Ui.tv(host, how, 11, Ui.REG, C.text3);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Ui.dp(2);
+        box.addView(h, lp);
         return box;
     }
 

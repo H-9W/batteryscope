@@ -111,6 +111,21 @@ public final class PinShortcut {
         }
     }
 
+    /** 1.2.1：桌面图标到底固定上没有，给设置页一个确定的状态 */
+    public static boolean pinned(Context c) {
+        if (Build.VERSION.SDK_INT < 26) return false;
+        try {
+            ShortcutManager sm = (ShortcutManager) c.getSystemService(Context.SHORTCUT_SERVICE);
+            if (sm == null) return false;
+            for (ShortcutInfo s : sm.getPinnedShortcuts()) {
+                if (ID.equals(s.getId())) return true;
+            }
+            return false;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     /** 电量变化时刷新桌面图标标题（无需重新固定，桌面会自动更新） */
     public static void refreshLabel(Context c) {
         if (Build.VERSION.SDK_INT < 26) return;

@@ -10,6 +10,7 @@ import android.provider.MediaStore;
 
 import com.batteryscope.app.App;
 import com.batteryscope.app.Fmt;
+import com.batteryscope.app.Prefs;
 import com.batteryscope.app.Version;
 import com.batteryscope.app.core.Shell;
 
@@ -37,6 +38,8 @@ public final class HtmlExport {
     private static final String FOLDER = "电量检测导出";
     /** 采样明细最多写这么多行，避免 HTML 变成几十兆 */
     private static final int MAX_ROWS = 2000;
+    /** 应用内预览用的副本文件名（与导出到下载目录的那份内容完全一致） */
+    private static final String LAST_FILE = "last_report.html";
 
     private HtmlExport() {
     }
@@ -60,6 +63,18 @@ public final class HtmlExport {
         String stamp = DateTimeFormatter.ofPattern("yyyy-MM-dd-HHmm").format(LocalDateTime.now());
         String name = "电量检测-" + stamp + ".html";
         byte[] bytes = html.getBytes(Charset.forName("UTF-8"));
+
+        // 1.2.1：在应用私有目录留一份完全相同的副本，供应用内二级页直接预览。
+        // filesDir 被外部/root 改过属主时写不进去，退回 cacheDir，别让「上次报告」静默消失。
+        try {
+            File cache = cacheFile(c);
+            FileOutputStream cf = new FileOutputStream(cache);
+            cf.write(bytes);
+            cf.flush();
+            cf.close();
+            Prefs.lastHtml(name, now, bytes.length);
+        } catch (Throwable ignored) {
+        }
         if (Build.VERSION.SDK_INT >= 29) {
             ContentValues v = new ContentValues();
             v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
@@ -475,4 +490,47 @@ public final class HtmlExport {
                     + "var cur=localStorage.getItem('bs-theme')||'auto';"
                     + "cur=m[(m.indexOf(cur)+1)%3];localStorage.setItem('bs-theme',cur);applyTheme();}\n"
                     + "applyTheme();";
+
+    // ---------------------------------------------------------- 上次导出的报告（1.2.1）
+
+    /** 优先 filesDir；该目录不可写（所有权异常）时退回 cacheDir */
+    private static File cacheFile(Context c) {
+        File f = new File(c.getFilesDir(), LAST_FILE);
+        File dir = f.getParentFile();
+        if (dir != null && dir.exists() && dir.canWrite()) return f;
+        return new File(c.getCacheDir(), LAST_FILE);
+    }
+
+    /** 应用内预览副本；没有导出过时返回 null */
+    public static File lastFile(Context c) {
+        try {
+            File f = cacheFile(c);
+            if (f.exists() && f.length() > 0) return f;
+            File alt = new File(c.getCacheDir(), LAST_FILE);
+            if (!alt.equals(f) && alt.exists() && alt.length() > 0) return alt;
+            return null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 上次导出的文件名（用户看到的那份，落在「下载/电量检测导出/」） */
+    public static String lastName() {
+        return Prefs.lastHtmlName();
+    }
+
+    /** 清除「上次报告」：删掉应用内副本与记录，不动下载目录里已经导出的文件 */
+    public static void clearLast(Context c) {
+        try {
+            File f = new File(c.getFilesDir(), LAST_FILE);
+            if (f.exists()) f.delete();
+        } catch (Throwable ignored) {
+        }
+        try {
+            File f = new File(c.getCacheDir(), LAST_FILE);
+            if (f.exists()) f.delete();
+        } catch (Throwable ignored) {
+        }
+        Prefs.clearLastHtml();
+    }
 }

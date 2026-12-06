@@ -38,8 +38,8 @@ public class DetailPage extends Page {
             vSysHealth, tHealthSub, tSysSub, tFullSub, tCycleSub, tAuditVal;
     private BatteryAudit audit;
     private long auditAt;
-    private BarChart dayChart, hourChart;
-    private TextView tv30, tv24;
+    private BarChart dayChart;
+    private TextView tv30;
     private LinearLayout chargeBox;
     private TextView chargeHead;
     private long lastChargeDraw = 0;
@@ -169,17 +169,25 @@ public class DetailPage extends Page {
         c30.addView(dayChart, lp30);
         add(c30, 0);
 
-        // ---------------- 小时分布
-        section("今日小时分布", "24 段");
-        GlassCard c24 = card(26, 16);
-        tv24 = Ui.tv(ctx, "--", 13, Ui.SEMI, C.text2);
-        c24.addView(tv24);
-        hourChart = new BarChart(ctx);
-        LinearLayout.LayoutParams lp24 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(110));
-        lp24.topMargin = Ui.dp(10);
-        c24.addView(hourChart, lp24);
-        add(c24, 0);
+        // ---------------- 今日逐小时：不再和概览页重复画一遍图，只留一个入口
+        // 1.2.1：概览页「今日损耗」里已经有 24 段小时图 + 与今日累计的对账，
+        // 详情页原来又画一份，同一份数据两处维护、两处不一致时还会互相打脸。
+        GlassCard hourLink = card(24, 4);
+        LinearLayout hrow = Ui.row(ctx);
+        hrow.setPadding(Ui.dp(12), Ui.dp(12), Ui.dp(12), Ui.dp(12));
+        LinearLayout hcol = Ui.column(ctx);
+        hcol.addView(Ui.tv(ctx, "今日逐小时", 13.5f, Ui.SEMI, C.text));
+        hcol.addView(Ui.tv(ctx, "24 段 · 含小时合计对账", 10.5f, Ui.REG, C.text3));
+        hrow.addView(hcol, Ui.lpw(1));
+        hrow.addView(Ui.tv(ctx, "去概览看 ›", 12.5f, Ui.SEMI, C.accent));
+        hourLink.addView(hrow);
+        hrow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                host.openLossDetail();
+            }
+        });
+        add(hourLink, 8);
 
         refresh(false);
     }
@@ -771,15 +779,5 @@ public class DetailPage extends Page {
         dayChart.setData(v, labels, bars.size() - 1, C.accent);
         tv30.setText("合计 " + Fmt.mah(repo.sumMah(bars)) + " · 日均 "
                 + Fmt.mah(repo.sumMah(bars) / 30.0));
-
-        Repo.DayBar today = repo.dayBar(LocalDate.now());
-        float[] hv = new float[24];
-        String[] hl = new String[24];
-        for (int i = 0; i < 24; i++) {
-            hv[i] = (float) today.hours[i];
-            hl[i] = (i % 6 == 0) ? String.valueOf(i) : "";
-        }
-        hourChart.setData(hv, hl, -1, C.mix(C.green, C.accent, 0.35f));
-        tv24.setText("今日 " + Fmt.mah(today.mah) + " · 采样 " + today.samples + " 次");
     }
 }

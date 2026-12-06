@@ -57,7 +57,7 @@ public final class Backup {
 
             JSONObject p = new JSONObject();
             p.put("interval", Prefs.interval());
-            p.put("blur", Prefs.blur());
+            // 1.2.2：模糊强度已固定，不再导出该字段（旧备份里带 blur 也会被忽略）
             p.put("theme", Prefs.themeMode());
             p.put("multiCore", Prefs.multiCore());
             p.put("overlay", Prefs.overlay());
