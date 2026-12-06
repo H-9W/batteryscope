@@ -20,6 +20,7 @@ import com.batteryscope.app.R;
 import com.batteryscope.app.Ui;
 import com.batteryscope.app.core.Shell;
 import com.batteryscope.app.data.BatteryReader;
+import com.batteryscope.app.data.ChargeTracker;
 import com.batteryscope.app.data.Repo;
 import com.batteryscope.app.data.Snap;
 import com.batteryscope.app.data.StatsEngine;
@@ -35,6 +36,9 @@ public class MonitorService extends Service {
     private volatile Snap last;
     private Thread worker;
     private volatile boolean running = true;
+    /** 充电会话跟踪：插拔一次记一条，详情页的「充电记录」全靠它 */
+    private final ChargeTracker tracker = new ChargeTracker();
+    private long lastWidget = 0;
 
     @Override
     public void onCreate() {
@@ -43,6 +47,11 @@ public class MonitorService extends Service {
         h = new Handler(Looper.getMainLooper());
         reader = new BatteryReader(this);
         createChannel();
+        // 每次服务起来顺手抹一遍历史异常峰值：老版本写进去的 46 W / 67 W 不该一直留着
+        try {
+            App.repo().clampChargePeaks();
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
@@ -112,12 +121,18 @@ public class MonitorService extends Service {
                 Snap s = reader.read(deep);
                 last = s;
                 App.repo().insert(s);
+                tracker.onSample(App.repo(), s);
 
                 long now = System.currentTimeMillis();
                 // 通知栏最多 5 秒刷新一次，避免 1 秒采样时频繁推通知抢占渲染
                 if (now - lastNotify > 5000L) {
                     updateNotification(s);
                     lastNotify = now;
+                }
+                // 桌面小组件在服务运行期间每 30 秒刷新一次，不靠系统 30 分钟的默认节拍
+                if (now - lastWidget > 30000L) {
+                    lastWidget = now;
+                    WidgetPush.refresh(getApplicationContext());
                 }
 
                 boolean active = Shell.active();
@@ -177,6 +192,11 @@ public class MonitorService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        try {
+            // 把进行中的充电会话写盘，下次启动接着算
+            tracker.flush(App.repo(), last);
+        } catch (Throwable ignored) {
+        }
         super.onDestroy();
     }
 

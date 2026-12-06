@@ -2,6 +2,9 @@ package com.batteryscope.app.ui;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.appwidget.AppWidgetManager;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -18,6 +21,8 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.RemoteViews;
 import android.widget.Toast;
 
 import com.batteryscope.app.App;
@@ -27,9 +32,12 @@ import com.batteryscope.app.Ui;
 import com.batteryscope.app.core.Shell;
 import com.batteryscope.app.core.RootManager;
 import com.batteryscope.app.core.ShizukuBridge;
+import com.batteryscope.app.data.Backup;
 import com.batteryscope.app.data.HtmlExport;
+import com.batteryscope.app.data.Snap;
 import com.batteryscope.app.svc.MonitorService;
 import com.batteryscope.app.svc.OverlayCapsule;
+import com.batteryscope.app.svc.WidgetPush;
 
 public class MainActivity extends Activity {
 
@@ -673,6 +681,137 @@ public class MainActivity extends Activity {
         App.repo().clearAll();
         refreshAll.run();
         toast("数据已清空");
+    }
+
+    /** 只清充电会话表，采样与排行保留 */
+    public void clearCharges() {
+        int n = App.repo().clearCharges();
+        refreshAll.run();
+        toast(n > 0 ? "已清空 " + n + " 条充电记录" : "没有充电记录可清");
+    }
+
+    // ------------------------------------------------------------- 备份 / 恢复
+
+    private static final int REQ_RESTORE = 4001;
+
+    public void backupData() {
+        toast("正在备份数据…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final String path = Backup.write(MainActivity.this);
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            toast("已备份：" + path);
+                        }
+                    });
+                } catch (final Throwable t) {
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            toast("备份失败：" + (t.getMessage() == null ? t.toString() : t.getMessage()));
+                        }
+                    });
+                }
+            }
+        }, "backup").start();
+    }
+
+    public void restoreData() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "application/json", "text/plain", "application/octet-stream"});
+        try {
+            startActivityForResult(i, REQ_RESTORE);
+        } catch (Throwable t) {
+            toast("无法打开文件选择器");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != REQ_RESTORE || res != RESULT_OK || data == null || data.getData() == null) return;
+        restoreFrom(data.getData());
+    }
+
+    /** 恢复入口：SAF 选中的文件和「自检」用的本地文件都走这一条 */
+    public void restoreFrom(final Uri uri) {
+        toast("正在恢复数据…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final int n = Backup.restore(MainActivity.this, uri);
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            refreshAll.run();
+                            if (pages[2] != null) pages[2].onShow();
+                            toast("已恢复 " + n + " 条记录");
+                        }
+                    });
+                } catch (final Throwable t) {
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            toast("恢复失败：" + (t.getMessage() == null ? t.toString() : t.getMessage()));
+                        }
+                    });
+                }
+            }
+        }, "restore").start();
+    }
+
+    // ------------------------------------------------------------- 桌面小组件
+
+    public void addWidget() {
+        AppWidgetManager m = AppWidgetManager.getInstance(this);
+        if (Build.VERSION.SDK_INT < 26 || !m.isRequestPinAppWidgetSupported()) {
+            toast("请长按桌面 →「小部件」→ 电量圆环 拖到桌面");
+            return;
+        }
+        ComponentName cn = WidgetPush.component(this);
+        try {
+            boolean ok = m.requestPinAppWidget(cn, null, null);
+            toast(ok ? "请在系统弹窗里确认添加" : "请长按桌面 →「小部件」→ 电量圆环 拖到桌面");
+        } catch (Throwable t) {
+            toast("请长按桌面 →「小部件」→ 电量圆环 拖到桌面");
+        }
+    }
+
+    /** 设置页的小组件预览：把 RemoteViews 在本机渲染出来看一眼，确认和桌面一致 */
+    public void previewWidget() {
+        Snap s = null;
+        try {
+            s = App.repo().lastSample();
+        } catch (Throwable ignored) {
+        }
+        RemoteViews rv = WidgetPush.build(this, s);
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        int pad = Ui.dp(16);
+        wrap.setPadding(pad, pad, pad, pad);
+        try {
+            View v = rv.apply(this, null);
+            wrap.addView(v, new LinearLayout.LayoutParams(Ui.dp(320), Ui.dp(132)));
+        } catch (Throwable t) {
+            wrap.addView(Ui.tv(this, "预览失败", 13, Ui.REG, C.text2));
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("桌面小组件预览")
+                .setView(wrap)
+                .setNegativeButton("关闭", null)
+                .setPositiveButton("添加到桌面", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        addWidget();
+                    }
+                }).show();
     }
 
     public String vendorHint() {

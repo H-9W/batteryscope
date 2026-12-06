@@ -8,11 +8,11 @@
 
 <p>纯 Java 编写的 Android 电量 / 功耗监测工具。全中文界面，融 ColorOS 15 的柔和底色与 ColorOS 16 的液态玻璃，Root 与 Shizuku 双通道激活。</p>
 
-![Version](https://img.shields.io/badge/version-1.0.3-2EA043?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.1.2-2EA043?style=flat-square)
 ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white&style=flat-square)
 ![targetSdk](https://img.shields.io/badge/targetSdk-36-4285F4?style=flat-square)
-![Java](https://img.shields.io/badge/Java-8.0k%20lines-E76F00?logo=openjdk&logoColor=white&style=flat-square)
-![Size](https://img.shields.io/badge/APK-414%20KB-7C3AED?style=flat-square)
+![Java](https://img.shields.io/badge/Java-9.0k%20lines-E76F00?logo=openjdk&logoColor=white&style=flat-square)
+![Size](https://img.shields.io/badge/APK-458%20KB-7C3AED?style=flat-square)
 ![Deps](https://img.shields.io/badge/deps-none-6B7280?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-2EA043?style=flat-square)
 
@@ -28,16 +28,16 @@
   <tr>
     <td align="center" width="33%"><img src="docs/screenshots/01-%E6%A6%82%E8%A7%88-%E6%B5%85%E8%89%B2.png" width="260" /><br /><sub><b>概览 · 浅色</b><br />环形表盘 + 实时功率 / 电压 / 温度</sub></td>
     <td align="center" width="33%"><img src="docs/screenshots/02-%E6%A6%82%E8%A7%88-%E6%B7%B1%E8%89%B2.png" width="260" /><br /><sub><b>概览 · 深色</b><br />零掉帧换肤，滚动位置不丢</sub></td>
-    <td align="center" width="33%"><img src="docs/screenshots/03-%E8%80%97%E7%94%B5%E6%8E%92%E8%A1%8C.png" width="260" /><br /><sub><b>耗电排行</b><br />1 / 7 / 15 / 30 天，全部 / 应用 / 系统</sub></td>
+    <td align="center" width="33%"><img src="docs/screenshots/04-%E7%94%B5%E6%B1%A0%E8%AF%A6%E6%83%85.png" width="260" /><br /><sub><b>电池详情</b><br />5Hz 实时波形与电池健康度</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/04-%E7%94%B5%E6%B1%A0%E8%AF%A6%E6%83%85.png" width="260" /><br /><sub><b>电池详情</b><br />5Hz 实时波形与电池健康度</sub></td>
-    <td align="center"><img src="docs/screenshots/05-%E8%AE%BE%E7%BD%AE.png" width="260" /><br /><sub><b>设置</b><br />激活、采样、玻璃模糊、主题、悬浮胶囊</sub></td>
-    <td align="center"><img src="docs/screenshots/06-%E7%89%88%E6%9C%AC%E5%8E%86%E5%8F%B2.png" width="260" /><br /><sub><b>版本更新</b><br />当前版本更新内容与统计口径</sub></td>
+    <td align="center" width="33%"><img src="docs/screenshots/07-%E5%85%85%E7%94%B5%E8%AE%B0%E5%BD%95.png" width="260" /><br /><sub><b>充电记录</b><br />本次实时数据 + 最近 6 条 + 近 30 天汇总</sub></td>
+    <td align="center" width="33%"><img src="docs/screenshots/08-%E5%85%A8%E9%83%A8%E5%85%85%E7%94%B5%E8%AE%B0%E5%BD%95.png" width="260" /><br /><sub><b>全部充电记录</b><br />超出 6 条时的完整列表，可滚动</sub></td>
+    <td width="33%"></td>
   </tr>
 </table>
 
-> 截图为真机实拍（OPPO PELM00，ColorOS 16）。拍摄时设备处于满电充电态，故损耗与排行数据为 0；数据自安装 / 激活后开始累积。
+> 截图为真机实拍（小米 24069RA21C，HyperOS 3 / Android 16）。拍摄时设备处于充电态，故损耗与排行数据为 0；数据自安装 / 激活后开始累积。充电记录 / 全部记录两张为界面验证时写入的示例记录，不是真实充电历史。
 
 ## 它能做什么
 
@@ -47,9 +47,12 @@
 | **今日损耗** | 今日损耗（mAh）、折算电量百分比、损耗速率（%/h）、24 小时分时柱图、屏幕 / 处理器 / 待机分项 |
 | **耗电排行** | 1 / 7 / 15 / 30 天窗口，损耗最高与损耗最少两个视角，全部 / 应用 / 系统筛选，冠军卡 + 完整列表 + 占比条 |
 | **电池详情** | 功率 / 电流 / 电压**实时波形**（5Hz 连续滚动，横轴贴住当前时刻）、峰值与均值、满充容量 / 设计容量 / 健康度 / 循环次数 |
+| **充电记录** | 插上电源自动开始、拔掉收尾：单次的充入电量、时长、平均 / 峰值功率、最高与最低温度，以及近 30 天的次数、累计充入、平均时长；超过 6 条时可「查看全部」翻完整列表 |
+| **备份与恢复** | 日 / 小时汇总、应用排行、组件占比、充电记录整份导出为 JSON（存「下载/电量检测导出/」），恢复时先清空这几张汇总表再整份导入 |
+| **桌面小组件** | 4×2 圆环电量 + 状态、功率、温度、今日损耗；点按直达应用，前台服务运行时每 30 秒刷新 |
 | **多核验证** | A 框架电流、B sysfs 节点、C 电荷积分三路功率交叉校验，每路标注直读 / 积分 / 静止，显示两两偏差、一致性与综合值；默认开启 |
 | **导出报告** | 一键导出单个自包含 HTML（概览指标、30 天柱图、组件占比、可搜索应用排行、采样明细），存到「下载/电量检测导出/」，离线可读 |
-| **设置** | 数据通道、采样间隔（1 秒 / 5 秒 / 10 秒 / 1 分钟）、玻璃模糊强度、深浅主题、桌面悬浮胶囊、使用情况访问权限、HTML 导出、统计口径、多核验证开关 |
+| **设置** | 数据通道、采样间隔（1 秒 / 5 秒 / 10 秒 / 1 分钟）、玻璃模糊强度、深浅主题、桌面悬浮胶囊、桌面小组件入口、使用情况访问权限、HTML 导出、备份 / 恢复、清空充电记录、统计口径、多核验证开关 |
 
 ## 设计细节
 
@@ -61,7 +64,10 @@
 - **多核验证**：A 取 `BatteryManager.CURRENT_NOW` × 框架电压（30 秒均值，电流失真时退化为框架电荷计数器积分），B 取 `sysfs current_now` × `voltage_now`（30 秒均值），C 取 `charge_counter` 的长窗线性回归；三路取可信源中位数，输出两两偏差与一致性。每路行内标注 `直读 / 积分 / 静止`，满电静置时 C 路输出 0 mW 而非「数据不足」。
 - **电量口径**：电量与状态以系统状态栏广播的 `level / scale` 为准；ColorOS 的 `BATTERY_PROPERTY_CAPACITY` 可能长期回报 100，仅作缺失时兜底。
 - **桌面悬浮胶囊**：显示电量 / 功率 / 温度，可拖动，点击进入应用，应用在前台时自动隐藏避免遮挡。
-- **零依赖体积**：不使用 AndroidX / Material，全部框架原生 View 自绘，APK 仅 414 KB。
+- **充电会话**：以系统「是否接着电源」为判据，插上自动开一条记录，拔掉收尾；充入电量优先取电荷计数器差值（没有该节点时按电流积分），峰值取最近 7 帧功率的**中位数**，避免系统偶发的一两帧电流毛刺被当成几十瓦；超过 30 W 且高于该次均值 3 倍的读数按「没测到」处理，升级时也会把历史里的异常峰值一并抹平；服务被杀或重启后用 `done=0` 的记录接着补完，不会把一次充电拆成两段。
+- **桌面小组件**：`RemoteViews` + 画布自绘圆环位图（270° 弧、按电量取色），深浅两套底色跟随主题；前台服务在采样时按 30 秒节流刷新，不必等系统 30 分钟的默认节拍。
+- **备份与恢复**：整份 JSON（`schema=1`，含日 / 小时汇总、排行、组件占比、充电记录与偏好），写入 `MediaStore` 的「下载」目录；恢复前校验 `app` 与 `schema`，在事务里清空这几张表再整份导入，逐秒原始采样不受影响。
+- **零依赖体积**：不使用 AndroidX / Material，全部框架原生 View 自绘，APK 仅 458 KB。
 
 ## 工作原理
 
@@ -77,9 +83,12 @@ flowchart LR
   DB --> E["StatsEngine<br/>损耗 · 功率 · 健康度"]
   DB --> PV["PowerVerify<br/>A/B/C 三路校验"]
   DB --> H["HtmlExport<br/>单文件报告"]
-  E --> U["概览 · 排行 · 详情 · 设置"]
+  DB --> CT["ChargeTracker<br/>充电会话"]
+  DB --> BK["Backup<br/>JSON 导出 / 恢复"]
+  DB --> U["概览 · 排行 · 详情 · 设置"]
   PV --> U
   LS --> O["悬浮胶囊 OverlayCapsule"]
+  CT --> WP["WidgetPush<br/>桌面小组件"]
 ```
 
 1. **实时读数**：`ACTION_BATTERY_CHANGED` + `BatteryManager`，免激活即可用。
@@ -88,6 +97,18 @@ flowchart LR
 4. **功率**：`P = U × I`（mW），电流按 `current_now` 的 µA / mA 自动判定；展示取最近 3 秒均值。
 5. **应用归因**：按采样间隔解析 `dumpsys batterystats -c`（1 秒间隔约每 5 秒一次，dump 本身有 200~400 ms 系统开销），按 UID 差分估算耗电，按天累计进 `drain_daily`；日 / 小时汇总走 `day_stat` / `hour_stat` 增量表。
 6. **电池健康**：`charge_full / charge_full_design`（需激活），读不到时用「库仑计数 ÷ 当前百分比」反推。
+7. **充电记录**：插拔状态变化开 / 收一条 `charge` 行，采样时累计充入电量与时间加权平均功率、温度极值；单次超过 10 小时按截断处理。
+8. **小组件刷新**：前台服务每次采样顺带检查，距上次推送 ≥ 30 秒就重建一次 `RemoteViews`；小组件自身也有 30 分钟的系统兜底更新。
+
+## 下载
+
+| 版本 | 日期 | APK | 大小 | 本次要点 |
+| --- | --- | --- | --- | --- |
+| **v1.1.2**（最新） | 2026-12-06 | [BatteryScope-1.1.2.apk](../../releases/download/v1.1.2/BatteryScope-1.1.2.apk) | 458 KB | 修正历史充电峰值、「查看全部 N 条充电记录」、清空充电记录、小组件充电文案、备份文件名精确到秒 |
+| v1.0.3 | 2026-12-06 | [BatteryScope-1.0.3.apk](../../releases/download/v1.0.3/BatteryScope-1.0.3.apk) | 414 KB | HTML 单文件报告、5Hz 实时波形、零掉帧换肤、Shizuku 远程进程 |
+| v1.0.0 | 2026-12-05 | [BatteryScope-1.0.0.apk](../../releases/download/v1.0.0/BatteryScope-1.0.0.apk) | 374 KB | 首个公开版本 |
+
+> 发布新版本时在上表追加一行，已有行保留不改动。v1.1.1 为内部迭代版本，未单独发布安装包。
 
 ## 快速开始
 
@@ -95,12 +116,12 @@ flowchart LR
 
 **1. 安装**
 
-从 [Releases](../../releases/latest) 下载 `BatteryScope-1.0.3.apk`（应用显示名为「电量检测系统」），用文件管理器直接安装（ColorOS / OriginOS 需允许「安装未知应用」）。
+从上方下载表取 `BatteryScope-1.1.2.apk`（或走 [Releases](../../releases/latest) 取最新版），用文件管理器直接安装（ColorOS / OriginOS 需允许「安装未知应用」）。
 
 ADB 安装注意：ColorOS 会拦截普通 `adb install`（`OPLUS_ADB_INSTALL_CANCEL`），可用 Root 通道：
 
 ```bash
-adb push BatteryScope-1.0.3.apk /data/local/tmp/bs.apk
+adb push BatteryScope-1.1.2.apk /data/local/tmp/bs.apk
 adb shell "su -c 'pm install -r -d --user 0 /data/local/tmp/bs.apk'"
 ```
 
@@ -121,7 +142,9 @@ adb shell "su -c 'pm install -r -d --user 0 /data/local/tmp/bs.apk'"
 
 | 版本 | 日期 | 主要变化 |
 | --- | --- | --- |
-| **v1.0.3** | 2026-12-06 | HTML 单文件导出、零掉帧换肤、5Hz 实时数据流与波形重做、Shizuku 远程进程优化、采样间隔联动排行、`day_stat` / `hour_stat` 增量表、Root 授权自动跳转、ETA 与功率精度 |
+| **v1.1.2** | 2026-12-06 | 修正历史充电峰值（早期单帧电流的毛刺被记成 46 W / 67 W，超过 30 W 一律抹平）、详情页新增「查看全部 N 条充电记录」、设置新增「清空充电记录」、小组件充电时改显「本次已充」、备份文件名精确到秒 |
+| v1.1.1 | 2026-12-06 | 新增充电记录（插拔自动开收、充入电量与功率温度统计）、数据备份与恢复（JSON）、桌面小组件 4×2；充电峰值改取 7 帧中位数、不足 1 分钟文案与「最高温」标签修正、部件名与预览图补齐 |
+| v1.0.3 | 2026-12-06 | HTML 单文件导出、零掉帧换肤、5Hz 实时数据流与波形重做、Shizuku 远程进程优化、采样间隔联动排行、`day_stat` / `hour_stat` 增量表、Root 授权自动跳转、ETA 与功率精度 |
 | v1.0.2 | 2026-12-06 | 修复 Shizuku 启动崩溃（补 `aidl` / `shared` classes.jar）、多核验证三路全部出数、电量严格跟随状态栏、4 秒常驻后台采样线程 |
 | v1.0.1 | 2026-12-06 | 新增多核验证、修复 ColorOS 90%+ 显示 100%、修复排行图标不显示、排行筛选与动画重做、滚动掉帧 15.3% → 2.4% |
 | v1.0.0 | 2026-12-05 | 首个公开版本 |
@@ -135,7 +158,7 @@ adb shell "su -c 'pm install -r -d --user 0 /data/local/tmp/bs.apk'"
 ```powershell
 # 需要：JDK（17+）、Android SDK（platform android-36、build-tools 36.0.0）
 pwsh -File .\build.ps1
-# 产物：dist\电量检测系统-1.0.3.apk
+# 产物：dist\电量检测系统-1.1.2.apk
 ```
 
 > 构建脚本含中文，需用 PowerShell 7（`pwsh`）执行；Windows PowerShell 5.1 会按 ANSI 读取脚本导致解析失败。
@@ -162,38 +185,53 @@ keytool -genkeypair -keystore tools/batteryscope.keystore -alias batteryscope \
 ├─ libs/                         Shizuku api / provider / aidl / shared classes.jar
 ├─ tools/                        本机签名材料（已 gitignore）
 ├─ app/
-│  ├─ AndroidManifest.xml        权限、前台服务、Shizuku Provider、开机自启
-│  ├─ res/                       图标（各密度 + 自适应）、字符串、颜色、样式
+│  ├─ AndroidManifest.xml        权限、前台服务、Shizuku Provider、开机自启、小组件 Provider
+│  ├─ res/                       图标（各密度 + 自适应）、字符串、颜色、样式、小组件布局与预览图
 │  └─ src/com/batteryscope/app/
 │     ├─ App C Prefs Ui Fmt Version
 │     ├─ core/  Shell（Root/Shizuku 双通道）ShizukuBridge LiveStream RootManager
-│     ├─ data/  Snap BatteryReader BsParser Db Repo StatsEngine PowerVerify HtmlExport
-│     ├─ svc/   MonitorService（前台采样）BootReceiver OverlayCapsule（桌面胶囊）
+│     ├─ data/  Snap BatteryReader BsParser Db Repo StatsEngine PowerVerify HtmlExport ChargeTracker Backup
+│     ├─ svc/   MonitorService（前台采样）BootReceiver OverlayCapsule（桌面胶囊）WidgetProvider WidgetPush（桌面小组件）
 │     └─ ui/    MainActivity Backdrop BackdropView Blur GlassCard RingGauge LiveChart
 │               BarChart StackBar RankBar NavBar Chips Slide Shapes IconLoader Page
 │               EmptyArt DashboardPage RankingPage DetailPage SettingsPage
 └─ docs/                         使用说明、导出样例、截图、仓库横幅
 ```
 
-代码规模：42 个 Java 文件、约 8,000 行，`minSdk 26` / `targetSdk 36`，包名 `com.batteryscope.app`，APK 414 KB。
+代码规模：46 个 Java 文件、约 9,000 行，`minSdk 26` / `targetSdk 36`，包名 `com.batteryscope.app`，APK 458 KB。
 
 ## 已知限制
 
 - 应用级耗电归因依赖系统 `batterystats`，未激活时只能统计总量与实时功耗。
+- 备份只含日 / 小时汇总、排行、组件占比与充电记录，不含逐秒原始采样（两天十几万行，信息已在日汇总里）。
+- 桌面小组件依赖桌面支持：系统支持「一键固定」时可直接添加到桌面，否则需长按桌面从部件列表里拖入。
 - 数据从安装 / 激活后开始累积，历史窗口需要时间填充；1 秒采样下原始明细只保留 48 小时（日 / 小时汇总不受影响）。
 - 部分机型（如 OPPO PELM00）框架回报的 `voltage` 为无效值，未激活时电压显示 `--`，激活后由 sysfs 提供准确值。
 - 部分机型 sysfs 无 `cycle_count` 节点，详情页会显示「无该节点」。
+- 充电峰值会被过滤：单次峰值既要超过 30 W、又高于该次平均功率 3 倍以上，才判定为电流毛刺并按「没测到」显示；稳定快充的峰值贴近均值，不受影响。
 - Shizuku 通道可以读 `sysfs` 与 `batterystats`，但写入类操作与部分受 SELinux 限制的节点仍只有 Root 能拿到。
 
 ## 路线图
 
 - [ ] 排行支持按应用查看单日分时曲线
 - [ ] 无激活场景下基于 `batterystats` 反推电压 / 电流估算
-- [ ] 桌面小组件（Widget）形态的监控卡
+- [ ] 充电记录支持按充电器 / 线材分组对比
 - [ ] 按应用冻结 / 限制耗电的快捷入口
 - [ ] 更多厂商机型适配测试（欢迎提 issue 附 `dumpsys battery` 输出）
 
 ## 常见问题
+
+<details>
+<summary><b>充电记录什么时候记一条？</b></summary>
+
+插上电源那一刻开一条，拔掉收尾；中途服务被杀或手机重启会接着补完同一条，不会拆成两段。单次超过 10 小时按截断处理，避免长时间插电把一条记录拖成几十小时。
+</details>
+
+<details>
+<summary><b>恢复备份会覆盖什么？</b></summary>
+
+只覆盖日 / 小时汇总、应用排行、组件占比与充电记录这几张汇总表，且是先清空再整份导入；逐秒原始采样不动。确认框里写明了影响范围，动手前建议先「备份数据」留一份。
+</details>
 
 <details>
 <summary><b>为什么今日损耗显示 0 mAh？</b></summary>

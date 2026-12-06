@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper;
 public class Db extends SQLiteOpenHelper {
 
     private static final String NAME = "batteryscope.db";
-    private static final int VERSION = 2;
+    private static final int VERSION = 4;
     private static Db inst;
 
     public static synchronized Db get(Context c) {
@@ -30,6 +30,7 @@ public class Db extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)");
         db.execSQL("CREATE INDEX idx_sample_ts ON sample(ts)");
         createStats(db);
+        createCharge(db);
     }
 
     /**
@@ -44,20 +45,32 @@ public class Db extends SQLiteOpenHelper {
                 " samples INTEGER, PRIMARY KEY(day, hour))");
     }
 
+    /**
+     * 1.1 新增的充电会话表：插上电源到拔掉算一次。
+     * 原始采样在高频模式下只留 48 小时，充电历史必须单独落表才能长期保留。
+     */
+    private void createCharge(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS charge(id INTEGER PRIMARY KEY AUTOINCREMENT," +
+                " start_ts INTEGER, end_ts INTEGER, pct_start REAL, pct_end REAL, mah REAL," +
+                " peak_mw REAL, avg_mw REAL, temp_max REAL, temp_min REAL, done INTEGER)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_charge_start ON charge(start_ts)");
+    }
+
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        if (oldVersion < 2) {
-            // 只加表，不动已有采样数据；历史日汇总在缺行时自动退回扫原始表
-            createStats(db);
-            return;
-        }
-        db.execSQL("DROP TABLE IF EXISTS sample");
-        db.execSQL("DROP TABLE IF EXISTS drain_daily");
-        db.execSQL("DROP TABLE IF EXISTS comp_daily");
-        db.execSQL("DROP TABLE IF EXISTS uid_cum");
-        db.execSQL("DROP TABLE IF EXISTS meta");
-        db.execSQL("DROP TABLE IF EXISTS day_stat");
-        db.execSQL("DROP TABLE IF EXISTS hour_stat");
-        onCreate(db);
+        // 升级只加表，不动已有采样与排行数据；缺行的日汇总会自动退回扫原始表
+        if (oldVersion < 2) createStats(db);
+        if (oldVersion < 3) createCharge(db);
+        if (oldVersion < 4) clampPeaks(db);
+    }
+
+    /**
+     * 1.1.2 数据修正：1.1/1.1.1 早期版本用单帧电流算峰值，偶发毛刺会把一次 USB 充电
+     * 记成 46 W 甚至 67 W。超过 30 W 且高于该次均值 3 倍的峰值一律按"没测到"处理，
+     * 避免详情页与近 30 天汇总长期显示一个假峰值；稳定快充的峰值贴近均值，不会被误删。
+     */
+    private void clampPeaks(SQLiteDatabase db) {
+        db.execSQL("UPDATE charge SET peak_mw=0 WHERE peak_mw<0 OR (peak_mw>0 AND peak_mw>"
+                + "max(" + Repo.PEAK_FLOOR_MW + ",avg_mw*3))");
     }
 }

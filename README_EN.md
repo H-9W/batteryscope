@@ -8,11 +8,11 @@
 
 <p>A pure-Java Android battery & power monitor with a fully Chinese UI, liquid-glass design,<br />and two activation channels: <b>Root</b> and <b>Shizuku</b>.</p>
 
-![Version](https://img.shields.io/badge/version-1.0.3-2EA043?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.1.2-2EA043?style=flat-square)
 ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white&style=flat-square)
 ![targetSdk](https://img.shields.io/badge/targetSdk-36-4285F4?style=flat-square)
-![Java](https://img.shields.io/badge/Java-8.0k%20lines-E76F00?logo=openjdk&logoColor=white&style=flat-square)
-![Size](https://img.shields.io/badge/APK-414%20KB-7C3AED?style=flat-square)
+![Java](https://img.shields.io/badge/Java-9.0k%20lines-E76F00?logo=openjdk&logoColor=white&style=flat-square)
+![Size](https://img.shields.io/badge/APK-458%20KB-7C3AED?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-2EA043?style=flat-square)
 
 [**Download APK**](../../releases/latest) &nbsp;·&nbsp; [中文说明](README.md) &nbsp;·&nbsp; [Issues](../../issues)
@@ -27,6 +27,9 @@
 - **Daily drain** — mAh consumed today, converted battery percentage, drain rate (%/h), 24-hour bar chart, split by screen / CPU / standby.
 - **App ranking** — 1 / 7 / 15 / 30-day windows, "most drained" and "least drained" views, All / Apps / System filters, champion card plus a full list with share bars.
 - **Battery detail** — a 5 Hz live waveform of power / current / voltage scrolling in real time, peaks and averages, full-charge capacity, design capacity, health and cycle count.
+- **Charge sessions** — a record opens when the charger is plugged in and closes when unplugged: mAh charged (charge-counter delta, falling back to current integration), duration, time-weighted average power, peak power (median of the last 7 frames, so one-frame current spikes don't fake a 60 W peak) and temperature extremes. A session interrupted by a service restart continues on the same row instead of splitting in two.
+- **Backup & restore** — daily / hourly summaries, app ranking, component split, charge sessions and preferences are exported as one JSON (`schema=1`) into `Download/电量检测导出/`; restoring verifies the header, then clears those tables in a transaction and imports the file wholesale. Raw per-second samples are never touched.
+- **Home widget** — a 4×2 ring gauge with state, power, temperature and today's drain; tapping opens the app. The ring is drawn on a canvas (270° arc, colour by level), light/dark backgrounds follow the theme, and the foreground service refreshes it every 30 s instead of waiting for the system's 30-minute tick.
 - **Multi-source verification** — three independent power estimates cross-checked: A (framework `CURRENT_NOW`, 30 s mean, degrades to framework charge-counter integration when the ROM reports a bogus current), B (sysfs `current_now × voltage_now`, 30 s mean), C (charge-counter least-squares regression over up to 6 minutes). Each row is tagged `direct / integral / idle`, with pairwise deltas, consistency and a combined value. Enabled by default.
 - **HTML export** — one tap produces a single self-contained report (metrics, 30-day bars, component split, searchable app ranking, raw samples) written to `Download/电量检测导出/`, readable offline.
 
@@ -38,7 +41,17 @@
 - Absolute-time aligned sampling with ≤ 2 ms jitter; `batterystats` attribution is paced by the sampling interval itself (1 s interval ≈ one attribution every 5 s, since a dump costs 200–400 ms of system CPU).
 - A single long-lived privileged process (Root `su -c` loop or a Shizuku remote process) streams `current_now / voltage_now` at 5 Hz into a 3-minute ring buffer shared by the waveform, power readout, ETA and verification panel.
 - Battery level follows the system status-bar `level / scale`; vendor `BATTERY_PROPERTY_CAPACITY` is only a fallback, fixing ColorOS devices that report 100% while the UI shows 90-something.
-- No AndroidX or Material dependency; all views are hand-drawn on the framework. APK is **414 KB**.
+- No AndroidX or Material dependency; all views are hand-drawn on the framework. APK is **458 KB**.
+
+### Download
+
+| Version | Date | APK | Size | Highlights |
+| --- | --- | --- | --- | --- |
+| **v1.1.2** (latest) | 2026-12-06 | [BatteryScope-1.1.2.apk](../../releases/download/v1.1.2/BatteryScope-1.1.2.apk) | 458 KB | historical charge peaks corrected, "view all charge records", clear charge history, charging-aware widget footer, second-precision backup names |
+| v1.0.3 | 2026-12-06 | [BatteryScope-1.0.3.apk](../../releases/download/v1.0.3/BatteryScope-1.0.3.apk) | 414 KB | single-file HTML report, 5 Hz waveform, zero-jank theme pipeline, Shizuku remote process |
+| v1.0.0 | 2026-12-05 | [BatteryScope-1.0.0.apk](../../releases/download/v1.0.0/BatteryScope-1.0.0.apk) | 374 KB | first public release |
+
+> Each release appends one row; existing rows are never rewritten or merged. v1.1.1 was an internal iteration and has no standalone package.
 
 ### Quick start
 
@@ -65,7 +78,7 @@ The app declares **no INTERNET permission**. Nothing leaves the device: all read
 
 ### Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) — v1.0.3 adds HTML export, a 5 Hz live stream with a rebuilt waveform, a zero-jank theme pipeline, Shizuku remote-process reads, and incremental `day_stat` / `hour_stat` tables.
+See [CHANGELOG.md](CHANGELOG.md) — v1.1.2 cleans bogus historical peaks (single-frame spikes had logged 46 W / 67 W USB sessions), adds a "view all charge records" list, a "clear charge history" action, a charging-aware widget footer and second-precision backup filenames; v1.1.1 added charge-session tracking, JSON backup/restore and a 4×2 home widget; v1.0.3 added HTML export, a 5 Hz live stream with a rebuilt waveform, a zero-jank theme pipeline, Shizuku remote-process reads, and incremental `day_stat` / `hour_stat` tables.
 
 ### License
 

@@ -4,4 +4,5 @@
     <string name="channel_monitor">电池监控</string>
     <string name="channel_monitor_desc">实时采集电量、功率、电压与温度</string>
     <string name="notify_title">电量检测系统正在监控</string>
+    <string name="widget_desc">圆环显示当前电量，附功率、温度与今日损耗</string>
 </resources>

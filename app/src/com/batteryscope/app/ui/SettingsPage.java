@@ -159,6 +159,22 @@ public class SettingsPage extends Page {
 
         app.addView(divider());
 
+        LinearLayout wr = Ui.row(ctx);
+        LinearLayout wc = Ui.column(ctx);
+        wc.addView(Ui.tv(ctx, "桌面小组件", 13, Ui.SEMI, C.text));
+        TextView wsub = Ui.tv(ctx, "4×2 圆环电量 + 功率温度，点按直接进应用", 11.5f, Ui.REG, C.text3);
+        wc.addView(wsub);
+        wr.addView(wc, Ui.lpw(1));
+        wr.addView(smallButton("预览 / 添加", false, new Runnable() {
+            @Override
+            public void run() {
+                host.previewWidget();
+            }
+        }));
+        app.addView(wr);
+
+        app.addView(divider());
+
         LinearLayout ur = Ui.row(ctx);
         LinearLayout uc = Ui.column(ctx);
         uc.addView(Ui.tv(ctx, "使用情况访问权限", 13, Ui.SEMI, C.text));
@@ -210,6 +226,53 @@ public class SettingsPage extends Page {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         ehlp.topMargin = Ui.dp(7);
         dc.addView(expHint, ehlp);
+
+        LinearLayout btns2 = Ui.row(ctx);
+        TextView bak = smallButton("备份数据", false, new Runnable() {
+            @Override
+            public void run() {
+                host.backupData();
+            }
+        });
+        TextView res = smallButton("恢复数据", false, new Runnable() {
+            @Override
+            public void run() {
+                confirmRestore();
+            }
+        });
+        LinearLayout.LayoutParams e2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        e2.rightMargin = Ui.dp(8);
+        btns2.addView(bak, e2);
+        btns2.addView(res);
+        LinearLayout.LayoutParams bpl2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bpl2.topMargin = Ui.dp(12);
+        dc.addView(btns2, bpl2);
+
+        LinearLayout btns3 = Ui.row(ctx);
+        TextView cchg = smallButton("清空充电记录", false, new Runnable() {
+            @Override
+            public void run() {
+                confirmClearCharges();
+            }
+        });
+        btns3.addView(cchg);
+        LinearLayout.LayoutParams bpl3 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bpl3.topMargin = Ui.dp(8);
+        dc.addView(btns3, bpl3);
+
+        TextView bakHint = Ui.tv(ctx, "备份把日/小时汇总、应用排行、组件占比与充电记录写成一份 JSON，"
+                + "同样存在「下载/电量检测导出/」；恢复会先清空现有聚合数据再整份导入，"
+                + "适合换机或清数据前留底（逐秒原始采样不备份，两天十几万行且信息已在日汇总里）。"
+                + "「清空充电记录」只删充电历史，采样与应用排行不受影响",
+                11.5f, Ui.REG, C.text3);
+        bakHint.setLineSpacing(Ui.dpf(3), 1f);
+        LinearLayout.LayoutParams bhlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bhlp.topMargin = Ui.dp(7);
+        dc.addView(bakHint, bhlp);
         add(dc, 0);
 
         // ---------------- 口径说明
@@ -221,6 +284,8 @@ public class SettingsPage extends Page {
                 + "· 应用排行：读取系统 batterystats 中按 UID 的估算耗电，归因节奏跟随采样间隔"
                 + "（1 秒间隔约 5 秒差分一次，采样仍每秒一条），按日累积；1/7/15/30 天为窗口求和。\n"
                 + "· 组件占比：屏幕、处理器、待机、无线（Wi-Fi+数据）来自同一份系统数据。\n"
+                + "· 充电记录：插上电源开始记一次，拔掉结束；充入电量优先取电荷计数器差值，"
+                + "没有该节点时按电流积分，单次超过 10 小时按截断处理。\n"
                 + "· 电池健康：满充容量 / 设计容量，需要 Root 或 Shizuku 读取 sysfs。\n"
                 + "· 所有命令均为只读（dumpsys / cat），不修改系统任何设置。", 12, Ui.REG, C.text2);
         s1.setLineSpacing(Ui.dpf(5), 1f);
@@ -372,6 +437,33 @@ public class SettingsPage extends Page {
                 Shell.mode() == Shell.Mode.ROOT ? "Root"
                         : (Shell.mode() == Shell.Mode.SHIZUKU ? "Shizuku"
                         : (ShizukuBridge.classPresent() ? "Shizuku 已内置，未授权" : "未激活")), 13)));
+    }
+
+    private void confirmRestore() {
+        new AlertDialog.Builder(ctx)
+                .setTitle("恢复备份")
+                .setMessage("会先清空当前的日/小时汇总、应用排行、组件占比与充电记录，"
+                        + "再整份导入你选的 JSON。逐秒原始采样不受影响。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("选择文件", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        host.restoreData();
+                    }
+                }).show();
+    }
+
+    private void confirmClearCharges() {
+        new AlertDialog.Builder(ctx)
+                .setTitle("清空充电记录")
+                .setMessage("只删除「插拔一次记一条」的充电历史，逐秒采样、日汇总与应用排行都保留。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("清空", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        host.clearCharges();
+                    }
+                }).show();
     }
 
     private void confirmClear() {

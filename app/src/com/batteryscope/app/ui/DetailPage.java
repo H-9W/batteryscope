@@ -7,6 +7,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.batteryscope.app.C;
@@ -35,6 +36,9 @@ public class DetailPage extends Page {
     private TextView vVolt, vCur, vTemp, vLevel, vFull, vDesign, vHealth, vCycle, vTech, vStatus;
     private BarChart dayChart, hourChart;
     private TextView tv30, tv24;
+    private LinearLayout chargeBox;
+    private TextView chargeHead;
+    private long lastChargeDraw = 0;
 
     private long lastRefresh = 0;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -109,6 +113,18 @@ public class DetailPage extends Page {
         info.addView(infoRow("电池技术", vTech));
         info.addView(infoRow("充电状态", vStatus));
         add(info, 0);
+
+        // ---------------- 充电记录
+        section("充电记录", "插拔一次记一条");
+        GlassCard chg = card(26, 16);
+        chargeHead = Ui.tv(ctx, "--", 13, Ui.SEMI, C.text2);
+        chg.addView(chargeHead);
+        chargeBox = Ui.column(ctx);
+        LinearLayout.LayoutParams cbl = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cbl.topMargin = Ui.dp(4);
+        chg.addView(chargeBox, cbl);
+        add(chg, 0);
 
         // ---------------- 30 天
         section("30 天损耗", "按日");
@@ -193,6 +209,193 @@ public class DetailPage extends Page {
 
         loadSys(s);
         drawDays();
+        drawCharges();
+    }
+
+    // ------------------------------------------------------------ 充电记录
+
+    /**
+     * 一次充电 = 插上电源到拔掉。正在充的那次实时显示（时长 / 充入 / 均值 / 峰值 / 温度），
+     * 历史按倒序取最近几条，末尾给近 30 天汇总。
+     */
+    private void drawCharges() {
+        if (chargeBox == null) return;
+        lastChargeDraw = System.currentTimeMillis();
+        clear(chargeBox);
+
+        List<Repo.ChargeRec> all = repo.charges(60);
+        Repo.ChargeRec open = null;
+        for (Repo.ChargeRec r : all) {
+            if (!r.done) {
+                open = r;
+                break;
+            }
+        }
+        int total = 0;
+        try {
+            total = repo.chargeCount();
+        } catch (Throwable ignored) {
+        }
+        Repo.ChargeSum sum = repo.chargeSummary(30);
+
+        if (open != null) {
+            long dur = System.currentTimeMillis() - open.start;
+            LinearLayout box = Ui.column(ctx);
+            box.setBackground(Shapes.round(C.withAlpha(C.green, C.dark ? 0.14f : 0.09f), 18));
+            int p = Ui.dp(12);
+            box.setPadding(p, p, p, p);
+
+            LinearLayout top = Ui.row(ctx);
+            TextView dot = new TextView(ctx);
+            dot.setText("●");
+            dot.setTextSize(9);
+            dot.setTextColor(C.green);
+            top.addView(dot);
+            TextView t = Ui.tv(ctx, "本次充电 " + Fmt.dur(dur), 13, Ui.SEMI, C.text);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.leftMargin = Ui.dp(6);
+            top.addView(t, tlp);
+            top.addView(new View(ctx), Ui.lpw(1));
+            top.addView(Ui.tv(ctx, Fmt.hm(open.start) + " 起", 11.5f, Ui.REG, C.text3));
+            box.addView(top);
+
+            LinearLayout stats = Ui.row(ctx);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            slp.topMargin = Ui.dp(10);
+            bigStat(stats, "充入", open.mah > 0 ? Fmt.mah(open.mah) : "--");
+            bigStat(stats, "平均", open.avgMw > 0 ? Fmt.power(open.avgMw / 1000.0) : "--");
+            bigStat(stats, "峰值", open.peakMw > 0 ? Fmt.power(open.peakMw / 1000.0) : "--");
+            bigStat(stats, "最高温", open.tempMax > 0
+                    ? String.format(Locale.US, "%.1f℃", open.tempMax) : "--");
+            box.addView(stats, slp);
+
+            TextView lv = Ui.tv(ctx, Math.round(open.pctStart) + "% → " + Math.round(open.pctEnd) + "%",
+                    11.5f, Ui.REG, C.text3);
+            LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            llp.topMargin = Ui.dp(6);
+            box.addView(lv, llp);
+            chargeBox.addView(box);
+        }
+
+        int shown = 0;
+        for (Repo.ChargeRec r : all) {
+            if (!r.done || r.mah <= 0 || shown >= 6) continue;
+            chargeBox.addView(chargeRow(r));
+            shown++;
+        }
+        if (total > shown) {
+            chargeBox.addView(moreRow(total));
+        }
+
+        if (open == null && shown == 0) {
+            TextView empty = Ui.tv(ctx, "还没有充电记录。插上电源后自动开始记录，拔掉即生成一条完整的"
+                    + "充电记录（充入电量、时长、平均/峰值功率、温度区间）。", 12, Ui.REG, C.text3);
+            empty.setLineSpacing(Ui.dpf(4), 1f);
+            LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            elp.topMargin = Ui.dp(6);
+            chargeBox.addView(empty, elp);
+        }
+
+        if (sum.count > 0) {
+            String head = "近 30 天 " + sum.count + " 次 · 合计 " + Fmt.mah(sum.mah)
+                    + " · 平均 " + Fmt.dur(sum.durMs / Math.max(1, sum.count));
+            if (sum.peakMw > 0) head += " · 峰值 " + Fmt.power(sum.peakMw / 1000.0);
+            chargeHead.setText(head);
+        } else {
+            chargeHead.setText("插拔一次记一条，长期保留在本地");
+        }
+    }
+
+    private void bigStat(LinearLayout box, String label, String value) {
+        LinearLayout c = Ui.column(ctx);
+        c.addView(Ui.tv(ctx, value, 13, Ui.SEMI, C.text));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Ui.dp(1);
+        c.addView(Ui.tv(ctx, label, 10.5f, Ui.REG, C.text3), lp);
+        box.addView(c, Ui.lpw(1));
+    }
+
+    private View chargeRow(Repo.ChargeRec r) {
+        LinearLayout row = Ui.row(ctx);
+        row.setPadding(0, Ui.dp(9), 0, Ui.dp(9));
+
+        LinearLayout mid = Ui.column(ctx);
+        String day = Fmt.day(r.start);
+        String range = (isToday(r.start) ? "" : day + " ") + Fmt.hm(r.start) + "–" + Fmt.hm(r.end);
+        mid.addView(Ui.tv(ctx, range, 12.5f, Ui.SEMI, C.text));
+        String sub = Math.round(r.pctStart) + "% → " + Math.round(r.pctEnd) + "% · "
+                + Fmt.dur(r.durMs());
+        if (r.avgMw > 0) sub += " · 均 " + Fmt.power(r.avgMw / 1000.0);
+        if (r.tempMax > 0) sub += " · " + String.format(Locale.US, "%.1f℃", r.tempMax);
+        TextView s = Ui.tv(ctx, sub, 11, Ui.REG, C.text3);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = Ui.dp(2);
+        mid.addView(s, slp);
+        row.addView(mid, Ui.lpw(1));
+        row.addView(Ui.tv(ctx, "+" + Fmt.mah(r.mah), 13, Ui.SEMI, C.green));
+
+        LinearLayout wrap = Ui.column(ctx);
+        wrap.addView(row);
+        View div = new View(ctx);
+        div.setBackgroundColor(C.divider);
+        wrap.addView(div, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        return wrap;
+    }
+
+    /** 历史超过 6 条时的入口，点开看全部 */
+    private View moreRow(final int total) {
+        TextView t = Ui.tv(ctx, "查看全部 " + total + " 条充电记录 ›", 12.5f, Ui.SEMI, C.accent);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(0, Ui.dp(11), 0, Ui.dp(3));
+        t.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showAllCharges();
+            }
+        });
+        return t;
+    }
+
+    /** 全部充电记录：一屏放不下就滚动，样式与卡片里的行一致 */
+    private void showAllCharges() {
+        List<Repo.ChargeRec> all = repo.charges(300);
+        LinearLayout col = Ui.column(ctx);
+        int p = Ui.dp(18);
+        col.setPadding(p, Ui.dp(2), p, 0);
+        int n = 0;
+        for (Repo.ChargeRec r : all) {
+            if (!r.done || r.mah <= 0) continue;
+            col.addView(chargeRow(r));
+            n++;
+        }
+        if (n == 0) {
+            col.addView(Ui.tv(ctx, "还没有已完成的充电记录", 12, Ui.REG, C.text3));
+        }
+        ScrollView sv = new ScrollView(ctx);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.addView(col, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        new android.app.AlertDialog.Builder(ctx)
+                .setTitle("全部充电记录（" + n + " 条）")
+                .setView(sv)
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private static boolean isToday(long ts) {
+        java.util.Calendar a = java.util.Calendar.getInstance();
+        java.util.Calendar b = java.util.Calendar.getInstance();
+        a.setTimeInMillis(ts);
+        b.setTimeInMillis(System.currentTimeMillis());
+        return a.get(java.util.Calendar.YEAR) == b.get(java.util.Calendar.YEAR)
+                && a.get(java.util.Calendar.DAY_OF_YEAR) == b.get(java.util.Calendar.DAY_OF_YEAR);
     }
 
     private void loadSys(final Snap s) {

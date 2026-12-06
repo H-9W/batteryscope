@@ -62,7 +62,8 @@ public final class Fmt {
         long h = min / 60;
         long m = min % 60;
         if (h > 0) return h + " 小时 " + m + " 分";
-        return m + " 分钟";
+        if (min <= 0) return "不足 1 分钟";
+        return min + " 分钟";
     }
 
     public static String pct(double v) {

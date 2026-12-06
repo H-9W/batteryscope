@@ -36,6 +36,33 @@ public class Repo {
         public int samples;
     }
 
+    /** 一次充电会话：从插上电源到拔掉；done=0 表示仍在进行 */
+    public static class ChargeRec {
+        public long id;
+        public long start;
+        public long end;
+        public double pctStart;
+        public double pctEnd;
+        public double mah;
+        public double peakMw;
+        public double avgMw;
+        public double tempMax;
+        public double tempMin;
+        public boolean done;
+
+        public long durMs() {
+            return end > start ? end - start : 0;
+        }
+    }
+
+    /** 近 N 天的充电汇总 */
+    public static class ChargeSum {
+        public int count;
+        public double mah;
+        public long durMs;
+        public double peakMw;
+    }
+
     private static Repo inst;
     private final Db helper;
 
@@ -416,6 +443,142 @@ public class Repo {
         return n;
     }
 
+    // ------------------------------------------------------------ 充电会话
+
+    private static final String CHARGE_COLS = "id,start_ts,end_ts,pct_start,pct_end,mah," +
+            " peak_mw,avg_mw,temp_max,temp_min,done";
+
+    /**
+     * 历史脏峰值的判定门槛：绝对 30 W 起步，且要达到该次平均功率的 3 倍以上。
+     * 早期版本用单帧电流算峰值，USB 充电被记成 46 W / 67 W；而稳定快充的峰值与均值接近，
+     * 不会因为这条规则被误删。
+     */
+    public static final double PEAK_FLOOR_MW = 30000;
+
+    /** 某次充电允许的最大峰值 */
+    public static double peakLimit(double avgMw) {
+        return Math.max(PEAK_FLOOR_MW, avgMw * 3);
+    }
+
+    private static ChargeRec readCharge(Cursor c) {
+        ChargeRec r = new ChargeRec();
+        r.id = c.getLong(0);
+        r.start = c.getLong(1);
+        r.end = c.getLong(2);
+        r.pctStart = c.getDouble(3);
+        r.pctEnd = c.getDouble(4);
+        r.mah = c.getDouble(5);
+        r.peakMw = c.getDouble(6);
+        r.avgMw = c.getDouble(7);
+        if (r.peakMw < 0 || r.peakMw > peakLimit(r.avgMw)) r.peakMw = 0;
+        r.tempMax = c.getDouble(8);
+        r.tempMin = c.getDouble(9);
+        r.done = c.getInt(10) == 1;
+        return r;
+    }
+
+    /** 还没结束的那一次（服务重启 / 崩溃后接着写，不会把一次充电拆成两条） */
+    public ChargeRec openCharge() {
+        SQLiteDatabase db = helper.getWritableDatabase();
+        ChargeRec r = null;
+        Cursor c = db.rawQuery("SELECT " + CHARGE_COLS + " FROM charge WHERE done=0 " +
+                "ORDER BY start_ts DESC LIMIT 1", null);
+        if (c.moveToFirst()) r = readCharge(c);
+        c.close();
+        return r;
+    }
+
+    public long chargeBegin(long ts, double pct, double temp) {
+        SQLiteDatabase db = helper.getWritableDatabase();
+        ContentValues v = new ContentValues();
+        v.put("start_ts", ts);
+        v.put("end_ts", ts);
+        v.put("pct_start", pct);
+        v.put("pct_end", pct);
+        v.put("mah", 0);
+        v.put("peak_mw", 0);
+        v.put("avg_mw", 0);
+        v.put("temp_max", temp);
+        v.put("temp_min", temp);
+        v.put("done", 0);
+        return db.insert("charge", null, v);
+    }
+
+    public void chargeUpdate(long id, long endTs, double pctEnd, double mah,
+                             double peakMw, double avgMw, double tempMax, double tempMin, boolean done) {
+        if (id <= 0) return;
+        SQLiteDatabase db = helper.getWritableDatabase();
+        ContentValues v = new ContentValues();
+        v.put("end_ts", endTs);
+        v.put("pct_end", pctEnd);
+        v.put("mah", mah);
+        v.put("peak_mw", peakMw);
+        v.put("avg_mw", avgMw);
+        v.put("temp_max", tempMax);
+        v.put("temp_min", tempMin);
+        v.put("done", done ? 1 : 0);
+        db.update("charge", v, "id=?", new String[]{String.valueOf(id)});
+    }
+
+    /** 最近 limit 次充电，倒序 */
+    public List<ChargeRec> charges(int limit) {
+        List<ChargeRec> out = new ArrayList<>();
+        SQLiteDatabase db = helper.getReadableDatabase();
+        Cursor c = db.rawQuery("SELECT " + CHARGE_COLS + " FROM charge ORDER BY start_ts DESC LIMIT "
+                + Math.max(1, limit), null);
+        while (c.moveToNext()) out.add(readCharge(c));
+        c.close();
+        return out;
+    }
+
+    public ChargeSum chargeSummary(int days) {
+        ChargeSum s = new ChargeSum();
+        long from = System.currentTimeMillis() - days * 24L * 3600 * 1000;
+        SQLiteDatabase db = helper.getReadableDatabase();
+        Cursor c = db.rawQuery("SELECT COUNT(*),SUM(mah),SUM(end_ts-start_ts),"
+                + "MAX(CASE WHEN peak_mw>0 AND peak_mw<=max(" + PEAK_FLOOR_MW
+                + ",avg_mw*3) THEN peak_mw ELSE 0 END) "
+                + "FROM charge WHERE start_ts>=? AND mah>0", new String[]{String.valueOf(from)});
+        if (c.moveToFirst()) {
+            s.count = c.getInt(0);
+            s.mah = c.getDouble(1);
+            s.durMs = (long) c.getDouble(2);
+            s.peakMw = c.getDouble(3);
+        }
+        c.close();
+        return s;
+    }
+
+    /** 清理超期充电记录（默认保留一年） */
+    public void pruneCharges(long keepMs) {
+        SQLiteDatabase db = helper.getWritableDatabase();
+        db.delete("charge", "start_ts < ?", new String[]{
+                String.valueOf(System.currentTimeMillis() - keepMs)});
+    }
+
+    /** 已完成的充电条数（详情页判断要不要给「查看全部」入口） */
+    public int chargeCount() {
+        SQLiteDatabase db = helper.getReadableDatabase();
+        Cursor c = db.rawQuery("SELECT COUNT(*) FROM charge WHERE done=1 AND mah>0", null);
+        int n = 0;
+        if (c.moveToFirst()) n = c.getInt(0);
+        c.close();
+        return n;
+    }
+
+    /** 把历史里的异常峰值一次性抹平（恢复备份后也要跑一遍） */
+    public void clampChargePeaks() {
+        SQLiteDatabase db = helper.getWritableDatabase();
+        db.execSQL("UPDATE charge SET peak_mw=0 WHERE peak_mw<0 OR (peak_mw>0 AND peak_mw>"
+                + "max(" + PEAK_FLOOR_MW + ",avg_mw*3))");
+    }
+
+    /** 只清充电记录，采样与排行不动 */
+    public int clearCharges() {
+        SQLiteDatabase db = helper.getWritableDatabase();
+        return db.delete("charge", null, null);
+    }
+
     public void clearAll() {
         SQLiteDatabase db = helper.getWritableDatabase();
         db.delete("sample", null, null);
@@ -424,5 +587,6 @@ public class Repo {
         db.delete("uid_cum", null, null);
         db.delete("day_stat", null, null);
         db.delete("hour_stat", null, null);
+        db.delete("charge", null, null);
     }
 }
