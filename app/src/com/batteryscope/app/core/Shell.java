@@ -22,6 +22,7 @@ public final class Shell {
 
     private static volatile Mode mode = Mode.NONE;
     private static volatile String note = "常规模式";
+    private static volatile int blocked = 0;
     private static volatile String sysDir = "/sys/class/power_supply/battery";
     private static volatile long lastDetect = 0;
 
@@ -34,6 +35,11 @@ public final class Shell {
 
     public static String note() {
         return note;
+    }
+
+    /** 被安全闸门拦下的命令数（正常应为 0；非 0 说明有代码试图越界，属于缺陷不是功能） */
+    public static int blockedCount() {
+        return blocked;
     }
 
     public static String sysDir() {
@@ -295,20 +301,22 @@ public final class Shell {
 
     /** 等价于 dumpsys <service> <args...> */
     public static String dump(String service, String[] args, int timeoutMs) {
+        if (!active()) return null;
+        StringBuilder sb = new StringBuilder("dumpsys ").append(service);
+        if (args != null) {
+            for (String a : args) sb.append(' ').append(a);
+        }
+        String cmd = sb.toString();
+        if (!readOnly(cmd)) {
+            blocked++;
+            return null;
+        }
         if (mode == Mode.ROOT) {
-            StringBuilder sb = new StringBuilder("dumpsys ").append(service);
-            if (args != null) {
-                for (String a : args) sb.append(' ').append(a);
-            }
-            return rootExec(sb.toString(), timeoutMs);
+            return rootExec(cmd, timeoutMs);
         }
         if (mode == Mode.SHIZUKU) {
-            StringBuilder sb = new StringBuilder("dumpsys ").append(service);
-            if (args != null) {
-                for (String a : args) sb.append(' ').append(a);
-            }
             // 先用 Shizuku 远程进程跑完整命令（能拿到 dumpsys 的完整输出），失败再退回 binder dump
-            String out = shizukuExec(sb.toString() + " 2>&1", timeoutMs);
+            String out = shizukuExec(cmd + " 2>&1", timeoutMs);
             if (out != null && out.length() > 8) return out;
             return shizukuDump(service, args, timeoutMs);
         }
@@ -318,6 +326,10 @@ public final class Shell {
     /** 供应用排行使用的 batterystats CSV（只取需要的行） */
     public static String batteryStatsCsv(int timeoutMs) {
         String inner = "dumpsys batterystats -c | grep -E ',(l,pwi,uid|i,uid),'";
+        if (!readOnly(inner)) {
+            blocked++;
+            return null;
+        }
         if (mode == Mode.ROOT) {
             return rootExec(inner + " ; echo __END__", timeoutMs);
         }
@@ -454,6 +466,11 @@ public final class Shell {
 
     /** 统一走 Root 或 Shizuku，失败时换另一条通道再试一次（Magisk 被系统冻结时常见超时） */
     private static String runAsRootOrShizuku(String cmd, int timeoutMs) {
+        // 1.2.5：只在应用自己拼出来的只读命令上执行，拒绝任何写入/破坏性操作
+        if (!readOnly(cmd)) {
+            blocked++;
+            return null;
+        }
         String out = mode == Mode.ROOT ? rootExec(cmd, timeoutMs) : shizukuExec(cmd, timeoutMs);
         if (out == null || out.trim().length() == 0) {
             try {
@@ -464,6 +481,54 @@ public final class Shell {
                     : shizukuExec(cmd, timeoutMs + 2000);
         }
         return out;
+    }
+
+    /**
+     * 1.2.5 安全闸门：应用只该做只读采集。
+     * 白名单式拦截——出现重定向、危险命令、或管道接到非只读工具上，一律不执行。
+     * 不是"尽量小心"，而是让「应用只能读」成为代码层面的硬约束。
+     */
+    private static boolean readOnly(String cmd) {
+        if (cmd == null || cmd.length() == 0) return false;
+        String c = cmd.toLowerCase();
+        // 只允许一种重定向：把 stderr / stdout 丢进 /dev/null（读不存在节点时的常规写法）。
+        // 其余任何重定向都意味着写文件，直接拒绝。
+        String body = c.replace("2>/dev/null", " ").replace("1>/dev/null", " ")
+                .replace(">/dev/null", " ");
+        if (body.contains(">") || body.contains("&&")) return false;
+        // 危险命令按"词"判断，避免误伤路径里的字母组合（也避免漏掉 "x; rm -rf"）
+        String padded = " " + body.replace(";", " ; ").replace("|", " | ") + " ";
+        String[] banned = {
+                " rm ", " mv ", " cp ", " dd ", " chmod", " chown", " mount", " umount",
+                " reboot", " shutdown", " setprop", " resetprop", " insmod", " mkfs",
+                " truncate", " tee ", " install ", " kill ", " killall", " ln ", " touch ",
+                " pm ", " am ", " settings ", " su ", " sh ", " bash "
+        };
+        for (String b : banned) {
+            if (padded.contains(b)) return false;
+        }
+        // 管道只允许接到只读过滤工具上（"||" 是逻辑或，不是管道，跳过）
+        int from = 0;
+        while (true) {
+            int i = c.indexOf('|', from);
+            if (i < 0) break;
+            if (i + 1 < c.length() && c.charAt(i + 1) == '|') {
+                from = i + 2;
+                continue;
+            }
+            String after = c.substring(i + 1).trim();
+            if (!(after.startsWith("head") || after.startsWith("tail")
+                    || after.startsWith("grep") || after.startsWith("wc")
+                    || after.startsWith("sort") || after.startsWith("awk")
+                    || after.startsWith("cut") || after.startsWith("tr "))) {
+                return false;
+            }
+            from = i + 1;
+        }
+        // 命令体必须落在可读目录或只读工具上
+        return c.contains("/sys/") || c.contains("/proc/")
+                || c.equals("id") || c.startsWith("id ")
+                || c.startsWith("dumpsys");
     }
 
     public static class SysData {

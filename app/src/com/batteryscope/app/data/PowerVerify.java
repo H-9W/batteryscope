@@ -65,6 +65,12 @@ public final class PowerVerify {
         public double gapSec;
         /** true = 采集不足 6 帧（≈24 秒），此刻只显示「校准中」不下结论 */
         public boolean warming;
+        /** 1.2.5：有几对通道落在 15% 以内（0..6），用来判断"到底几路吻合" */
+        public int agree;
+        /** 1.2.5：只有一路可用时置位，UI 要写明「单源，未交叉验证」 */
+        public boolean single;
+        /** 1.2.5：认定可信的功率（一致时取吻合通道均值，冲突时取抖动最小的一路） */
+        public double trustedMw = Double.NaN;
     }
 
     private static final int HIST = 96;                 // 4 秒 × 96 ≈ 6.4 分钟
@@ -96,13 +102,16 @@ public final class PowerVerify {
         }
 
         int volt = s.voltMv > 0 ? s.voltMv : lastVolt();
+        // 1.2.5：单次读数不可能超过这个量级（放电整机峰值 ~20W；充电按各家快充上限留余量）。
+        // 超过即判定为计数器量化跳变/单位错位，宁可这一路空着，也不报一个假数。
+        double ceiling = s.charging ? 130000 : 25000;
 
         // ---------------- B 系统节点：瞬时电流 × 电压，近 12 帧均值压噪（≈45 秒）
         double bMw = Double.NaN;
         double bCur = meanRecent(hCur, 12);
         if (s.sysVoltMv > 0 && bCur != 0) {
             bMw = Math.abs(bCur) / 1000.0 * (s.sysVoltMv / 1000.0);
-            if (bMw > 0) {
+            if (bMw > 0 && bMw <= ceiling) {
                 r.mw[B] = bMw;
                 r.src[B] = SRC_DIRECT;
                 r.sigma[B] = sigma(hCur, 12) / 1000.0 * (s.sysVoltMv / 1000.0);
@@ -119,21 +128,23 @@ public final class PowerVerify {
         }
         // 失真判据：亮屏设备不可能只消耗十几毫瓦，框架电流落在这一档即视为该机型未实现
         boolean distorted = !Double.isNaN(aMw) && aMw < 15;
-        if (!Double.isNaN(aMw) && !distorted) {
+        if (!Double.isNaN(aMw) && !distorted && aMw <= ceiling) {
             r.mw[A] = aMw;
             r.src[A] = SRC_DIRECT;
         } else {
             double[] ai = integ(hFwCc, s.ts, 120000L, 16000L, 1000L);
             if (ai == null) ai = integ(hFwCc, s.ts, 360000L, 16000L, 1000L);
-            if (ai == null && s.ccUah > 0) {
-                ai = integ(hCc, s.ts, 360000L, 16000L, 1000L);
-            }
+            // 1.2.5：这里不再回退到 sysfs 的电荷计数器。否则 A 和 C/D 会变成同一条曲线的三个分身，
+            // 看上去"三路吻合"，实际只有一路证据，这正是多核验证最该避免的假独立。
             if (ai != null) {
                 double v = ai[1] > 0 ? ai[1] : volt;
-                r.mw[A] = 3600.0 * ai[0] * (v / 1000.0);
-                r.src[A] = SRC_INTEG;
-                r.win[A] = ai[2];
-                r.windowSec = Math.max(r.windowSec, (int) ai[2]);
+                double p = 3600.0 * ai[0] * (v / 1000.0);
+                if (p <= ceiling) {
+                    r.mw[A] = p;
+                    r.src[A] = SRC_INTEG;
+                    r.win[A] = ai[2];
+                    r.windowSec = Math.max(r.windowSec, (int) ai[2]);
+                }
             }
         }
 
@@ -144,9 +155,14 @@ public final class PowerVerify {
             if (c == null) c = integ(hCc, s.ts, 600000L, 60000L, 2000L);
             if (c != null) {
                 double v = c[1] > 0 ? c[1] : volt;
-                cMw = 3600.0 * c[0] * (v / 1000.0);
-                r.win[C] = c[2];
-                r.windowSec = Math.max(r.windowSec, (int) c[2]);
+                double p = 3600.0 * c[0] * (v / 1000.0);
+                if (p <= ceiling) {
+                    cMw = p;
+                    r.win[C] = c[2];
+                    r.windowSec = Math.max(r.windowSec, (int) c[2]);
+                } else {
+                    r.cReason = 4;   // 量级不合常理：判为计数器跳变
+                }
             } else {
                 // 计数器在窗口里一步都没动：满电静置时这是有效读数，不是缺数据
                 long span = Math.min(s.ts - firstTs(s.ts, 360000L), 360000L);
@@ -175,9 +191,14 @@ public final class PowerVerify {
             if (d == null) d = integ(hCc, s.ts, 180000L, 30000L, 2000L);
             if (d != null) {
                 double v = d[1] > 0 ? d[1] : volt;
-                dMw = 3600.0 * d[0] * (v / 1000.0);
-                r.win[D] = d[2];
-                r.src[D] = SRC_INTEG;
+                double p = 3600.0 * d[0] * (v / 1000.0);
+                if (p <= ceiling) {
+                    dMw = p;
+                    r.win[D] = d[2];
+                    r.src[D] = SRC_INTEG;
+                } else {
+                    r.dReason = 3;   // 量级不合常理：判为计数器跳变
+                }
             } else {
                 r.dReason = s.ccUah > 0 ? 1 : 2;
             }
@@ -235,6 +256,8 @@ public final class PowerVerify {
         if (trusted < 2) {
             r.level = NONE;
             r.confidence = 0;
+            r.single = trusted == 1;
+            r.trustedMw = singleValue(r);
             return r;
         }
 
@@ -283,6 +306,16 @@ public final class PowerVerify {
 
         r.confidence = Math.max(0, Math.min(100,
                 100 - worst - jitterPenalty - windowPenalty - stalePenalty));
+        // 1.2.5：数一下到底有几对通道吻合。任两路 ≤15% 才算真正交叉验证过，
+        // 只有一路可用时不能叫"多核通过"，必须如实标成单源。
+        int agree = 0;
+        for (int i = 0; i < r.pair.length; i++) {
+            if (r.pair[i] >= 0 && r.pair[i] <= 15) agree++;
+        }
+        r.agree = agree;
+        r.single = trusted <= 1;
+        // 可信值：有吻合对就只在吻合的那几路里取平均，冲突时退回抖动最小的一路
+        r.trustedMw = pickTrusted(r);
         // 采集不足 6 帧（≈24 秒）时窗口还没铺开：数值照给，但只报「校准中」、不给分数
         if (r.samples < 6) {
             r.warming = true;
@@ -290,12 +323,65 @@ public final class PowerVerify {
             r.confidence = 0;
             return r;
         }
+        // 没有任何一对吻合时，无论百分比算出来多少，都不能标成通过
+        if (agree == 0 && worst <= 15) worst = 20;
         r.level = worst <= 15 ? OK : (worst <= 35 ? WARN : BAD);
         return r;
     }
 
-    private static int devPct(double v, double ref) {
-        double diff = Math.abs(v - ref);
+    /**
+     * 1.2.5 可信值：优先只采纳互相吻合的那几条通道，冲突时退回抖动最小的一路。
+     * 目的不是让数字好看，而是「有多少证据说多少话」。
+     */
+    private static double pickTrusted(Result r) {
+        boolean[] keep = new boolean[N];
+        int n = 0;
+        for (int i = 0; i < N; i++) {
+            if (r.src[i] == SRC_NONE || Double.isNaN(r.mw[i])) continue;
+            keep[i] = true;
+            n++;
+        }
+        if (n == 0) return Double.NaN;
+        if (n == 1) return firstValid(r);
+        // 以综合值为参照，只保留偏差 ≤15% 的通道
+        double sum = 0;
+        int c = 0;
+        for (int i = 0; i < N; i++) {
+            if (!keep[i]) continue;
+            double ref = r.consensus > 0 ? r.consensus : firstValid(r);
+            if (ref > 0 && Math.abs(r.mw[i] - ref) / ref <= 0.15) {
+                sum += r.mw[i];
+                c++;
+            }
+        }
+        if (c >= 2) return sum / c;
+        // 没有任何两路吻合：取抖动最小的一路（都不抖动就取最小的值，宁可保守）
+        int best = -1;
+        double bestSigma = Double.MAX_VALUE;
+        for (int i = 0; i < N; i++) {
+            if (!keep[i]) continue;
+            double sg = r.sigma[i] >= 0 ? r.sigma[i] : 1e9;
+            if (sg < bestSigma) {
+                bestSigma = sg;
+                best = i;
+            }
+        }
+        return best >= 0 ? r.mw[best] : r.consensus;
+    }
+
+    private static double firstValid(Result r) {
+        for (int i = 0; i < N; i++) {
+            if (r.src[i] != SRC_NONE && !Double.isNaN(r.mw[i])) return r.mw[i];
+        }
+        return Double.NaN;
+    }
+
+    private static double singleValue(Result r) {
+        double v = firstValid(r);
+        return Double.isNaN(v) ? 0 : v;
+    }
+
+    private static int devPct(double v, double ref) {        double diff = Math.abs(v - ref);
         if (diff < 25) return 0;
         return (int) Math.round(diff / Math.max(25, ref) * 100);
     }
@@ -312,7 +398,7 @@ public final class PowerVerify {
         hHead = (hHead + 1) % HIST;
         hTs[hHead] = s.ts;
         hCc[hHead] = s.ccUah;
-        hFwCc[hHead] = s.fwCcUah > 0 ? s.fwCcUah : s.ccUah;            // 框架电荷计数器（与 sysfs 同量纲）
+        hFwCc[hHead] = s.fwCcUah;                                       // 框架自己的电荷计数器（没有就留 0，不借用 sysfs 的）
         hVolt[hHead] = s.voltMv;
         hCur[hHead] = s.sysCurUa;
         hFwCur[hHead] = s.fwCurUa;
@@ -378,8 +464,26 @@ public final class PowerVerify {
         double slope = sxy / sxx;                            // µAh / ms（带符号）
         double absDelta = Math.max(Math.abs(dq), Math.abs(slope) * span);
         if (absDelta < minDelta) return null;
+        // 1.2.5：计数器是按格跳的（有的机型一格 1 mAh，有的 10 mAh）。
+        // 窗口里连两格都没走过时，算出来的斜率只是"格子台阶"的斜率，不是真实功率——
+        // 这种读数会让 24 秒短窗算出好几瓦的假功率，宁可这路空着。
+        long step = stepOf(q, idx, m);
+        if (step > 0 && absDelta < 3.0 * step) return null;
         double v = nv > 0 ? (double) sumV / nv : 0;
         return new double[]{Math.abs(slope), v, span / 1000.0};
+    }
+
+    /** 计数器的典型跳变格（µAh）：取相邻样本差的中位数，能滤掉 ±1 的电气抖动 */
+    private static long stepOf(long[] q, int[] idx, int m) {
+        long[] d = new long[m];
+        int n = 0;
+        for (int k = 0; k + 1 < m; k++) {
+            long v = Math.abs(q[idx[k]] - q[idx[k + 1]]);
+            if (v > 0) d[n++] = v;
+        }
+        if (n == 0) return 0;
+        java.util.Arrays.sort(d, 0, n);
+        return d[n / 2];
     }
 
     private static int pairPct(double a, double b) {

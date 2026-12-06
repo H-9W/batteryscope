@@ -426,6 +426,8 @@ public final class LiveStream {
     private static final class FrameworkSampler {
         private final Context ctx;
         private final BatteryManager bm;
+        private Intent lastIntent;
+        private long lastAt;
 
         FrameworkSampler(Context c) {
             this.ctx = c;
@@ -436,10 +438,16 @@ public final class LiveStream {
             int voltMv = 0;
             int tempTenth = 0;
             try {
-                Intent it = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-                if (it != null) {
-                    voltMv = it.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
-                    tempTenth = it.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+                // 1.2.5：电池广播每秒最多取一次。5Hz 每帧都问一次系统太浪费，
+                // 电压/温度本来就只有 1Hz 级的变化，缓存不影响精度。
+                long now = System.currentTimeMillis();
+                if (lastIntent == null || now - lastAt > 1000L) {
+                    lastIntent = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                    lastAt = now;
+                }
+                if (lastIntent != null) {
+                    voltMv = lastIntent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
+                    tempTenth = lastIntent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
                 }
             } catch (Throwable ignored) {
             }

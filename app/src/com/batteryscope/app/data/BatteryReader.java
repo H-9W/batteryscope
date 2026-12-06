@@ -34,13 +34,22 @@ public class BatteryReader {
 
     private static synchronized void pushCc(long ts, long cc) {
         if (cc <= 0) return;
+        // 计数器大幅回跳（换电池 / 校准 / 跨充电态）时清掉平滑值，避免旧值把新读数拖住
+        if (hCount > 0) {
+            long last = hCc[(hHead - 1 + H_N) % H_N];
+            if (last > 0 && Math.abs(cc - last) > 500000L) emaCurUa = 0;
+        }
         hCc[hHead] = cc;
         hTs[hHead] = ts;
         hHead = (hHead + 1) % H_N;
         if (hCount < H_N) hCount++;
     }
 
-    /** 用 15–90 秒前的电荷计数器差值算电流（µA）；样本不足或跨充电状态跳变时返回 0 */
+    /**
+     * 用 15–90 秒前的电荷计数器差值算电流（µA）；样本不足或跨充电状态跳变时返回 0。
+     * 1.2.5：门槛从 700 提到 800 µAh、窗口下限 8→10 秒（OPPO 的计数器是大粒度跳变，太小会被量化噪声带跑）；
+     * 结果再走一次 EMA，避免排行里同一应用每 4 秒跳一个数。
+     */
     private static synchronized int estimateCurrentUa(long now, long cc) {
         if (cc <= 0 || hCount < 2) return 0;
         long bestCc = 0;
@@ -48,7 +57,7 @@ public class BatteryReader {
         for (int k = 1; k <= hCount; k++) {
             int idx = (hHead - k + H_N * 2) % H_N;
             long dt = now - hTs[idx];
-            if (dt < 8000L) continue;           // 太近，量化误差大
+            if (dt < 10000L) continue;          // 太近，量化误差大
             if (dt > 100000L) break;            // 太旧，窗口过长
             bestCc = hCc[idx];
             bestTs = hTs[idx];
@@ -57,15 +66,46 @@ public class BatteryReader {
         if (bestTs <= 0 || bestCc <= 0) return 0;
         long dt = now - bestTs;
         long dCc = Math.abs(cc - bestCc);
-        if (dCc < 700) return 0;               // 变化太小，多半是量化噪声
-        // µAh/s × 3600 = µA；再按 8 秒一档取整，避免读数跳字
+        if (dCc < 800) return 0;                // 变化太小，多半是量化噪声
+        // µAh/s × 3600 = µA；再按 1 mA 取整，避免读数跳字
         double ua = dCc * 3600.0 / dt;
         if (ua < 3000 || ua > 12000000) return 0;
-        return (int) Math.round(ua / 1000.0) * 1000;
+        int raw = (int) Math.round(ua / 1000.0) * 1000;
+        // EMA：新值占 45%，旧值留 55%。只有明显翻倍/腰斩才直接切换，避免把真实变化磨平
+        if (emaCurUa > 0 && raw > 0) {
+            double ratio = (double) raw / emaCurUa;
+            emaCurUa = (ratio > 2.0 || ratio < 0.5) ? raw : (int) Math.round(emaCurUa * 0.55 + raw * 0.45);
+        } else {
+            emaCurUa = raw;
+        }
+        return emaCurUa;
     }
 
-    /** 无电压时的锂电池开路电压估算（含充电抬升），返回 mV */
+    private static volatile int emaCurUa = 0;
+
+    /** 无电压时的锂电池开路电压估算（含充电抬升、实测锚点校准、温度补偿），返回 mV */
     private static int estimateVoltMv(double pct, boolean charging) {
+        return estimateVoltMv(pct, charging, 0);
+    }
+
+    /**
+     * 1.2.5：估算电压不再是死曲线。
+     * 只要曾经读到过一次有效实测电压，就用它和曲线的差做锚点校准（限幅 ±120 mV），
+     * 同一台机器的电池特性、老化程度会自动被吸收进来；再叠加温度补偿。
+     */
+    private static int estimateVoltMv(double pct, boolean charging, int tempTenth) {
+        double ocv = curveMv(pct, charging);
+        ocv += voltCalMv;
+        if (tempTenth != 0) {
+            double c = tempTenth / 10.0;
+            // 低温内阻大、端电压偏低；高温偏高。每 10℃ 约 12 mV，限幅 ±30 mV
+            double t = Math.max(-30, Math.min(30, (c - 25) * 1.2));
+            ocv += t;
+        }
+        return (int) Math.round(Math.max(3200, Math.min(4400, ocv)));
+    }
+
+    private static double curveMv(double pct, boolean charging) {
         double p = Math.max(0, Math.min(100, pct));
         double ocv;
         if (p >= 90) ocv = 4.10 + 0.10 * (p - 90) / 10;
@@ -75,7 +115,18 @@ public class BatteryReader {
         else if (p >= 10) ocv = 3.55 + 0.16 * (p - 10) / 20;
         else ocv = 3.35 + 0.20 * p / 10;
         if (charging) ocv += 0.12;
-        return (int) Math.round(ocv * 1000);
+        return ocv * 1000.0;
+    }
+
+    /** 实测电压相对曲线的偏移（mV），只在拿到有效实测值时更新，限幅防止被坏读数带跑 */
+    private static volatile double voltCalMv = 0;
+
+    private static synchronized void learnVoltCal(double pct, boolean charging, int realMv) {
+        if (realMv < 3000 || realMv > 4500) return;
+        double expect = curveMv(pct, charging);
+        double diff = realMv - expect;
+        if (Math.abs(diff) > 200) return;                 // 差分太大，多半是瞬时压降，不学
+        voltCalMv = Math.max(-120, Math.min(120, voltCalMv * 0.9 + diff * 0.1));
     }
 
     // sysfs（Root 通道）读到的值缓存，供高频的浅读复用，避免每次拉起 su
@@ -156,10 +207,13 @@ public class BatteryReader {
         }
         s.curUa = cachedUa;
         // 个别 ROM（如 ColorOS）framework 回报的 voltage 是无效小值，做一次合理性校验
-        if (s.voltMv < 1000 || s.voltMv > 60000) s.voltMv = 0;
+        boolean voltReal = s.voltMv >= 1000 && s.voltMv <= 60000;
+        if (!voltReal) s.voltMv = 0;
+        // 1.2.5：拿到有效实测电压就顺手校准估算曲线，之后估算会更贴近这台机器的电池
+        if (voltReal && s.level > 0) learnVoltCal(s.levelPct(), s.charging, s.voltMv);
         // 1.2.3：电压拿不到时按电量与充电状态估算，避免功率被 0 卡死
         if (s.voltMv == 0 && s.level > 0) {
-            s.voltMv = estimateVoltMv(s.levelPct(), s.charging);
+            s.voltMv = estimateVoltMv(s.levelPct(), s.charging, s.tempTenth);
             s.voltEst = true;
         }
         cachedVolt = s.voltMv;

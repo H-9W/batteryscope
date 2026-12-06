@@ -174,6 +174,11 @@ public class DashboardPage extends Page {
     private TextView valueText(float sp) {
         TextView t = Ui.tv(ctx, "--", sp, Ui.SEMI, C.text);
         t.setLetterSpacing(-0.02f);
+        // 1.2.5：窄屏（424dp 级）上「≈999 mW」会把最后一位挤出卡片被裁掉，
+        // 改成单行 + 自动缩字，宁可小一号也要完整显示单位。
+        t.setSingleLine(true);
+        t.setAutoSizeTextTypeUniformWithConfiguration(13, (int) sp, 1,
+                android.util.TypedValue.COMPLEX_UNIT_SP);
         return t;
     }
 
@@ -184,9 +189,10 @@ public class DashboardPage extends Page {
         l.setPadding(0, 0, Ui.dp(12), 0);
         r.addView(l);
         View f = new View(ctx);
-        r.addView(f, Ui.lpw(1));
+        r.addView(f, new LinearLayout.LayoutParams(Ui.dp(8), 1));
         val.setGravity(Gravity.END);
-        r.addView(val);
+        // 数值拿走剩余宽度（右对齐），这样自动缩字才有边界可比
+        r.addView(val, Ui.lpw(1f));
         return r;
     }
 
@@ -329,7 +335,8 @@ public class DashboardPage extends Page {
             switch (r.level) {
                 case PowerVerify.OK:
                     color = C.green;
-                    label = trusted >= 4 ? "四路稳定" : (trusted == 3 ? "三路一致" : "双源一致");
+                    // 1.2.5：不再只看"有几路"，而是看"有几对真的吻合"
+                    label = r.agree >= 3 ? "多路吻合" : "双源一致";
                     break;
                 case PowerVerify.WARN:
                     color = C.orange;
@@ -355,11 +362,11 @@ public class DashboardPage extends Page {
             verifyConfidence.setText("已采集 " + sec + " 秒 / 24 秒");
             verifyConfidence.setTextColor(C.text3);
         } else if (trusted >= 2) {
-            verifyConfidence.setText("一致性 " + r.confidence + "%");
+            verifyConfidence.setText("一致 " + r.agree + " 对 · " + r.confidence + "%");
             verifyConfidence.setTextColor(r.level == PowerVerify.BAD ? C.orange : C.text3);
         } else {
-            verifyConfidence.setText("有效源 " + trusted + " / " + PowerVerify.N);
-            verifyConfidence.setTextColor(C.text3);
+            verifyConfidence.setText("单源 " + trusted + " / " + PowerVerify.N + " · 未交叉验证");
+            verifyConfidence.setTextColor(C.orange);
         }
 
         for (int i = 0; i < PowerVerify.N; i++) {
@@ -400,14 +407,15 @@ public class DashboardPage extends Page {
                 verifyValue[i].setText("--");
                 verifyValue[i].setTextColor(C.text3);
                 String why;
+                // 1.2.5：Shizuku 通了但节点读不到时，说"需 Root"是错的，如实说明没取到
+                String noNode = Shell.mode() == Shell.Mode.NONE ? "需 Root"
+                        : (Shell.mode() == Shell.Mode.SHIZUKU ? "节点未取到" : "无读数");
                 if (i == PowerVerify.B) {
-                    why = Shell.mode() == Shell.Mode.ROOT ? "无读数" : "需 Root";
+                    why = noNode;
                 } else if (i == PowerVerify.C) {
-                    why = r.cReason == 3 ? (Shell.mode() == Shell.Mode.ROOT ? "累积中" : "需 Root")
-                            : "累积中";
+                    why = r.cReason == 4 ? "计数器跳变" : (r.cReason == 3 ? noNode : "累积中");
                 } else if (i == PowerVerify.D) {
-                    why = r.dReason == 2 ? (Shell.mode() == Shell.Mode.ROOT ? "累积中" : "需 Root")
-                            : "累积中";
+                    why = r.dReason == 3 ? "计数器跳变" : (r.dReason == 2 ? noNode : "累积中");
                 } else {
                     why = "累积中";
                 }

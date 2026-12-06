@@ -154,6 +154,11 @@ public final class IconLoader {
         if (name == null && best != null) {
             name = best.substring(best.lastIndexOf('.') + 1);
         }
+        // 1.2.5：还是拿不到名字时，按 Android 的 AID 表给出可读名（Android 系统 / 蓝牙 / 媒体服务…）
+        if (name == null || name.length() == 0) {
+            String aid = com.batteryscope.app.data.Aid.nameOf(uid);
+            if (aid != null) name = aid;
+        }
         if (name == null || name.length() == 0) {
             name = in.system ? "系统服务 " + uid : "UID " + uid;
         }

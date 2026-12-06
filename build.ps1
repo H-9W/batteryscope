@@ -15,8 +15,8 @@ $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME }
        else { 'C:\Users\Y\AppData\Local\Android\Sdk' }
 $bt = Join-Path $sdk 'build-tools\36.0.0'
 $platform = Join-Path $sdk 'platforms\android-36\android.jar'
-$version = '1.2.4'
-$versionCode = '13'
+$version = '1.2.5'
+$versionCode = '14'
 $apkName = "电量检测系统-$version.apk"
 
 function Step($name) { Write-Host "==> $name" -ForegroundColor Cyan }

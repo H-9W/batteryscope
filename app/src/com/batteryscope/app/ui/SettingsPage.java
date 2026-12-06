@@ -99,7 +99,8 @@ public class SettingsPage extends Page {
         LinearLayout mr = Ui.row(ctx);
         LinearLayout mc = Ui.column(ctx);
         mc.addView(Ui.tv(ctx, "多核验证", 13, Ui.SEMI, C.text));
-        TextView msub = Ui.tv(ctx, "框架 / 节点 / 电荷长窗 / 短窗差分四路功率交叉校验", 11.5f, Ui.REG, C.text3);
+        TextView msub = Ui.tv(ctx, "默认开启 · 框架 / 系统节点 / 电荷长窗 / 短窗差分四路独立互校，"
+                + "任两路吻合才判可信，单源会明确标注", 11.5f, Ui.REG, C.text3);
         mc.addView(msub);
         mr.addView(mc, Ui.lpw(1));
         Switch msw = new Switch(ctx);
@@ -109,7 +110,9 @@ public class SettingsPage extends Page {
             public void onCheckedChanged(CompoundButton b, boolean v) {
                 Prefs.multiCore(v);
                 host.refreshDashboard();
-                android.widget.Toast.makeText(ctx, v ? "多核验证已开启" : "多核验证已关闭",
+                android.widget.Toast.makeText(ctx, v
+                                ? "多核验证已开启：功率要至少两路吻合才算可信"
+                                : "多核验证已关闭：只显示单路原始读数",
                         android.widget.Toast.LENGTH_SHORT).show();
             }
         });

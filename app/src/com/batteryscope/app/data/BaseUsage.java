@@ -23,10 +23,20 @@ import java.util.Map;
 public class BaseUsage {
 
     /** 系统与待机这一行的伪 UID，和 batterystats 的组件 UID 段错开 */
-    public static final int UID_SYSTEM = 900099;
+    public static final int UID_SYSTEM = Aid.SYSTEM_IDLE;
 
-    /** 前台不足这个时长不单列，归到系统与待机 */
-    private static final long MIN_FOREGROUND_MS = 60_000L;
+    /** 前台不足这个时长不单列，归到系统与待机（1.2.5 从 60 秒降到 15 秒，让小应用也能露头） */
+    private static final long MIN_FOREGROUND_MS = 15_000L;
+
+    /** 最多列多少行，1.2.5 从 40 提到 60，长尾应用更容易被看到 */
+    private static final int MAX_ROWS = 60;
+
+    /** 结果缓存：排行页每次刷新都查 UsageStats 太贵，8 秒内复用 */
+    private static List<Repo.AppDrain> cache;
+    private static long cacheAt;
+    private static int cacheDays = -1;
+    private static double cacheTotal = -1;
+    private static boolean cacheTop;
 
     private BaseUsage() {
     }
@@ -39,7 +49,22 @@ public class BaseUsage {
      * 按前台时长分摊总损耗。totalMah 必须来自电荷计数器/电量变化的实测值。
      * 返回的列表已按 mah 降序（top=true）或升序，且总和 == totalMah。
      */
-    public static List<Repo.AppDrain> ranks(Context ctx, int days, double totalMah, boolean top) {
+    public static synchronized List<Repo.AppDrain> ranks(Context ctx, int days, double totalMah, boolean top) {
+        long now = System.currentTimeMillis();
+        if (cache != null && cacheDays == days && cacheTop == top
+                && Math.abs(cacheTotal - totalMah) < 0.05 && now - cacheAt < 8000L) {
+            return new ArrayList<>(cache);
+        }
+        List<Repo.AppDrain> out = build(ctx, days, totalMah, top);
+        cache = new ArrayList<>(out);
+        cacheAt = now;
+        cacheDays = days;
+        cacheTotal = totalMah;
+        cacheTop = top;
+        return out;
+    }
+
+    private static List<Repo.AppDrain> build(Context ctx, int days, double totalMah, boolean top) {
         List<Repo.AppDrain> out = new ArrayList<>();
         if (totalMah <= 0) return out;
 
@@ -81,11 +106,11 @@ public class BaseUsage {
             }
         });
         if (!top) Collections.reverse(out);
-        if (out.size() > 40) {
+        if (out.size() > MAX_ROWS) {
             // 截断时把剩下的并进系统行，保证总和不变
             double cut = 0;
-            for (int i = 40; i < out.size(); i++) cut += out.get(i).mah;
-            out = new ArrayList<>(out.subList(0, 40));
+            for (int i = MAX_ROWS; i < out.size(); i++) cut += out.get(i).mah;
+            out = new ArrayList<>(out.subList(0, MAX_ROWS));
             if (cut > 0) {
                 boolean merged = false;
                 for (Repo.AppDrain d : out) {
