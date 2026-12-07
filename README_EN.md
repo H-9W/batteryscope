@@ -51,7 +51,7 @@ No Root, no Shizuku required: normal permissions are enough for the full loop. R
 | **Dual engine** | A self-built path (instantaneous current × terminal voltage at 5 Hz) and a third-party path (robust regression over charge-counter net flow) run together; agreement is judged at 15% / 40%, and every adopted value carries its source and an "estimated" flag |
 | **Four-way cross-check** | Framework service, sysfs node, charge-counter long-window integration and short-window delta of the same counter; pairwise deltas, window length, jitter and a consistency score. Under 24 s it only reports "calibrating" |
 | **Unit resolution** | The same raw value is read as both µA and mA and each power is checked against a physically plausible band (screen-on 0.15–22 W, screen-off 0.004–8 W, charging 0.3–130 W), so an 8 mA idle drain never shows up as 8 A |
-| **Overview** | Ring gauge, charge state, power / voltage / temperature, time-to-empty, with the source labelled per number |
+| **Overview** | Ring gauge, charge state, power / voltage / temperature, time-to-empty, with the source labelled per number; a "last minute" card below gives the average / peak / trough power of the past 60 s and the number of valid readings, with bad frames skipped |
 | **Today's drain** | mAh, percent equivalent, %/h, 24-hour hourly bars, screen / CPU / standby split, fully reconcilable per hour |
 | **Drain ranking** | 1 / 7 / 15 / 30-day windows, highest and lowest views, all / apps / system filters; totals card with daily average and period delta, a top-three podium, the rest from #4, drill-down per app |
 | **Battery detail** | Live power / current / voltage chart: three gridline labels, time axis, monotone cubic smoothing (rounded but never overshooting), mean reference line, breathing live dot; below it three big readouts plus a battery file |
@@ -110,6 +110,7 @@ flowchart LR
 - **Floating navigation with press-and-slide**: rounded capsule nav with a highlighted selection; segmented controls and the nav support press-drag, the highlight tracking the finger and snapping on release, tap still works.
 - **Continuous live stream**: a resident process (Root `su -c` loop / Shizuku remote process) reads `current_now / voltage_now` at 5 Hz into a 3-minute ring buffer; gaps after 2.4 s are filled from framework readings and a 7 s silence forces a reconnect, so the chart is one continuous curve instead of segments.
 - **Absolute-time aligned sampling**: 1 s / 5 s / 10 s / 1 min intervals aligned to whole-second boundaries, measured jitter ≤2 ms.
+- **The notification tells the truth**: the title says charging / discharging / fully charged, and the expanded view carries voltage, current, data source (estimated or measured) and the current sampling interval; at 5 Hz identical strings are not re-set, and the state capsule is only rebuilt when the state really changes.
 - **Read-only command gate**: every Root / Shizuku command passes a whitelist — only `2>/dev/null` redirection allowed, write commands blocked by word, pipes limited to `head / tail / grep / wc / sort / awk / cut / tr`, and the command body must target `/sys/`, `/proc/`, `id` or `dumpsys`. Blocked attempts are counted and queryable.
 - **Zero-dependency footprint**: no AndroidX, no Material — every view is hand-drawn on framework classes, keeping the APK a few hundred KB.
 
@@ -142,7 +143,7 @@ Usage Access lets drain be attributed to the app in the foreground; for reliable
 
 No more hopping into a browser to find the repo. On launch the app quietly compares itself with the latest stable GitHub release (at most once every 6 hours, switchable under Settings → 在线更新). When a newer version exists it opens a "new version vX" sheet with current → latest, package name, APK size and the release notes; tapping **Update now** downloads the APK in-app with a live percentage and then hands it to the system installer.
 
-Every download is checked three ways before it reaches the installer: byte count must equal the release asset size, the APK's package name must be `com.batteryscope.app`, and its `versionName` must match the release tag. Anything off and the file is deleted with the reason shown. First update needs "install unknown apps" for this app; the sheet gives you the shortcut to grant it.
+Every download is checked three ways before it reaches the installer: byte count must equal the release asset size, the APK's package name must be `com.batteryscope.app`, and its `versionName` must match the release tag. Anything off and the file is deleted with the reason shown. First update needs "install unknown apps" for this app; the sheet gives you the shortcut to grant it. If you downloaded the APK but closed the system installer, the next visit offers **Install now** and re-checks package name, version and size instead of downloading again.
 
 ## Build from source
 

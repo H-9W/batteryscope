@@ -357,11 +357,13 @@ public class SettingsPage extends Page {
                 : (Shell.mode() == Shell.Mode.SHIZUKU ? "Shizuku" : "常规模式"), 13)));
         add(ac, 0);
 
-        // ---------------- 在线更新（1.3.1）
+        // ---------------- 在线更新（1.3.1，1.3.2 加了「上次检查」与「恢复跳过」）
         section("在线更新", "GitHub Releases");
         GlassCard uc = card(24, 16);
+        long lastAt = Prefs.updateLastCheck();
+        String lastText = lastAt <= 0 ? "还没检查过 · 点这一行取最新正式版" : "上次检查：" + ago(lastAt);
         LinearLayout urow = SettingRow.of(ctx, "升", C.accent, "检查更新",
-                "对比仓库里的正式版；有新版本就在应用内下载并安装，不跳浏览器",
+                "有新版本就在应用内下载并安装，不跳浏览器 · " + lastText,
                 SettingRow.value(ctx, com.batteryscope.app.Version.TAG));
         urow.addView(SettingRow.arrow(ctx));
         urow.setOnClickListener(new View.OnClickListener() {
@@ -384,6 +386,25 @@ public class SettingsPage extends Page {
         });
         uc.addView(SettingRow.of(ctx, "自", C.accentAlt, "启动时自动检查",
                 "只在发现新版本时弹页；已跳过的版本不再打扰", uauto));
+
+        final String skip = Prefs.updateSkip();
+        if (skip.length() > 0) {
+            uc.addView(divider());
+            LinearLayout srow = SettingRow.of(ctx, "跳", C.text3, "恢复已跳过的版本",
+                    skip + " 已被跳过，不会再自动提醒；点这里恢复", SettingRow.arrow(ctx));
+            srow.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Prefs.updateSkip("");
+                    host.toast("已恢复 " + skip + " 的更新提醒，下次检查会正常弹出");
+                    // 就地反馈：这一行变成只读提示，避免连着点第二次
+                    v.setAlpha(0.5f);
+                    v.setOnClickListener(null);
+                    v.setClickable(false);
+                }
+            });
+            uc.addView(srow);
+        }
         add(uc, 0);
 
         // ---------------- 版本更新（只展示当前版本）
@@ -887,5 +908,19 @@ public class SettingsPage extends Page {
                 });
             }
         }));
+    }
+
+    /** 「上次检查」用的人话：刚刚 / N 分钟前 / N 小时前 / N 天前 */
+    private static String ago(long at) {
+        long d = System.currentTimeMillis() - at;
+        if (d < 0) d = 0;
+        long min = d / 60000L;
+        if (min < 1) return "刚刚";
+        if (min < 60) return min + " 分钟前";
+        long hour = min / 60L;
+        if (hour < 24) return hour + " 小时前";
+        long day = hour / 24L;
+        if (day < 30) return day + " 天前";
+        return (day / 30L) + " 个月前";
     }
 }

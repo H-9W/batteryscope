@@ -941,9 +941,7 @@ public class MainActivity extends Activity {
 
     /** 检查失败：说清楚是哪一步失败，并给一个重试按钮 */
     private void updateFailed(Exception e) {
-        String m = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-        final String reason = (m.contains("Unable to resolve host") || m.contains("Failed to connect")
-                || m.contains("timeout")) ? "连不上 GitHub（检查网络，或这条网络需要代理）" : m;
+        final String reason = UpdateSheet.friendly(e);
         Sheet s = new Sheet(this, "检查更新失败", "这一步只读取版本号，不会下载任何东西");
         s.body(new Sheet.Body() {
             @Override

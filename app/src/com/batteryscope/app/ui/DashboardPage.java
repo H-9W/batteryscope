@@ -29,6 +29,7 @@ public class DashboardPage extends Page {
 
     private RingGauge ring;
     private TextView tvState, tvRemain;
+    private String tvStateSignature = "";
     private TextView tvPower, tvVolt, tvTemp, tvCur;
     private TextView tvMah, tvPct, tvRate, emptyHint, tvCompare;
     private TextView tvScrn, tvIdle, tvCpu;
@@ -53,6 +54,16 @@ public class DashboardPage extends Page {
 
     private long lastAgg = 0;
     private int lastLevel = -1;
+
+    // ---------------- 1.3.2：近一分钟功率窗口（首页第二张卡）
+    private static final int WIN_N = 260;              // 5 Hz × 60 s 留点余量
+    private static final long WIN_MS = 60000L;
+    private final long[] winTs = new long[WIN_N];
+    private final int[] winMw = new int[WIN_N];
+    private int winAt = 0;
+    private boolean winFull = false;
+    private TextView winAvg, winMax, winMin, winNote, winNow;
+    private String winSignature = "";
 
     public DashboardPage(MainActivity h) {
         super(h);
@@ -94,6 +105,7 @@ public class DashboardPage extends Page {
         st.addView(tvRemain);
         hero.addView(st);
         add(hero, 0);
+        buildWindowCard();
         buildDualCard();
         buildVerifyCard();
 
@@ -179,6 +191,96 @@ public class DashboardPage extends Page {
 
         refreshLive(true);
         refreshAgg();
+    }
+
+    // ------------------------------------------------------------ 近一分钟功率窗口（1.3.2）
+
+    private void buildWindowCard() {
+        section("近一分钟", "5 Hz 功率窗口");
+        GlassCard wc = card(26, 16);
+        wc.blur(false);
+
+        LinearLayout row = Ui.row(ctx);
+        winAvg = windowCell(row, "平均");
+        winMax = windowCell(row, "峰值");
+        winMin = windowCell(row, "谷值");
+        wc.addView(row);
+
+        winNow = Ui.tv(ctx, "正在攒样本…", 11.5f, Ui.REG, C.text3);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nlp.topMargin = Ui.dp(9);
+        wc.addView(winNow, nlp);
+
+        winNote = Ui.tv(ctx, "这里的三个数只统计最近 60 秒、且只算有效读数；"
+                + "充放电状态切换时会重新开始算，不与「今日损耗」混在一起。", 11, Ui.REG, C.text3);
+        winNote.setLineSpacing(Ui.dpf(4), 1f);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wlp.topMargin = Ui.dp(6);
+        wc.addView(winNote, wlp);
+        add(wc, 10);
+    }
+
+    private TextView windowCell(LinearLayout box, String label) {
+        LinearLayout c = Ui.column(ctx);
+        TextView v = Ui.tv(ctx, "--", 17, Ui.SEMI, C.text);
+        v.setLetterSpacing(-0.02f);
+        v.setSingleLine(true);
+        c.addView(v);
+        TextView l = Ui.tv(ctx, label, 11, Ui.REG, C.text3);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Ui.dp(2);
+        c.addView(l, lp);
+        box.addView(c, Ui.lpw(1));
+        return v;
+    }
+
+    /** 每帧把当前采纳功率塞进 60 秒窗口；<=0 的坏帧不记，避免把均值拉低 */
+    private void pushWindow(int mw) {
+        if (mw <= 0) return;
+        winTs[winAt] = System.currentTimeMillis();
+        winMw[winAt] = mw;
+        winAt = (winAt + 1) % WIN_N;
+        if (winAt == 0) winFull = true;
+        refreshWindow();
+    }
+
+    private void refreshWindow() {
+        long now = System.currentTimeMillis();
+        int n = 0, sum = 0, max = 0, min = Integer.MAX_VALUE;
+        int total = winFull ? WIN_N : winAt;
+        for (int k = 0; k < total; k++) {
+            if (now - winTs[k] > WIN_MS) continue;   // 只统计最近 60 秒
+            int v = winMw[k];
+            if (v <= 0) continue;
+            n++;
+            sum += v;
+            if (v > max) max = v;
+            if (v < min) min = v;
+        }
+        String avgS = n == 0 ? "--" : Fmt.power((sum / (double) n) / 1000.0);
+        String maxS = n == 0 ? "--" : Fmt.power(max / 1000.0);
+        String minS = n == 0 ? "--" : Fmt.power(min / 1000.0);
+        String nowS = n == 0 ? "正在攒样本…"
+                : "当前 " + Fmt.power(winMw[(winAt + WIN_N - 1) % WIN_N] / 1000.0)
+                + " · 近 60 秒 " + n + " 个有效读数";
+        String sig = avgS + "|" + maxS + "|" + minS + "|" + nowS;
+        if (sig.equals(winSignature)) return;         // 数值没变就别再排一次布局
+        winSignature = sig;
+        set(winAvg, avgS);
+        set(winMax, maxS);
+        set(winMin, minS);
+        set(winNow, nowS);
+    }
+
+    /** 文本没变就不 setText —— 5 Hz 刷新下大部分帧的读数是重复的，跳过能省掉整轮 layout */
+    private void set(TextView t, String s) {
+        if (t == null || s == null) return;
+        CharSequence cur = t.getText();
+        if (cur != null && cur.toString().equals(s)) return;
+        t.setText(s);
     }
 
     private TextView valueText(float sp) {
@@ -905,11 +1007,14 @@ public class DashboardPage extends Page {
         else state = "放电中";
         String remain = eta(s);
         ring.setData(lv, s.charging || s.plugged, state, remain);
-        tvState.setText(state);
-        tvState.setTextColor(s.charging ? C.green : C.accent);
-        tvState.setBackground(Shapes.round(C.withAlpha(s.charging ? C.green : C.accent,
-                C.dark ? 0.24f : 0.11f), 13));
-        tvRemain.setText(Shell.active()
+        set(tvState, state);
+        if (!state.equals(tvStateSignature)) {
+            tvStateSignature = state;
+            tvState.setTextColor(s.charging ? C.green : C.accent);
+            tvState.setBackground(Shapes.round(C.withAlpha(s.charging ? C.green : C.accent,
+                    C.dark ? 0.24f : 0.11f), 13));
+        }
+        set(tvRemain, Shell.active()
                 ? "数据源：" + (Shell.mode() == Shell.Mode.ROOT ? "Root" : "Shizuku")
                 : "数据源：常规模式" + ((s.voltEst || s.curEst) ? " · 含估算" : ""));
 
@@ -923,12 +1028,12 @@ public class DashboardPage extends Page {
         boolean voltEst = hasDual && d.finalVoltMv > 0 ? d.finalVoltEst : s.voltEst;
 
         if (baseMw == 0 && s.curUa == 0) {
-            tvPower.setText("--");
+            set(tvPower, "--");
         } else {
-            tvPower.setText((est ? "≈" : "") + Fmt.power(baseMw / 1000.0));
+            set(tvPower, (est ? "≈" : "") + Fmt.power(baseMw / 1000.0));
         }
-        tvVolt.setText((voltEst ? "≈" : "") + Fmt.volt(baseVolt));
-        tvTemp.setText(Fmt.temp(s.tempTenth));
+        set(tvVolt, (voltEst ? "≈" : "") + Fmt.volt(baseVolt));
+        set(tvTemp, Fmt.temp(s.tempTenth));
         // 实时流在跑的时候用最近 3 秒均值，读数比 4 秒快照更贴近"此刻"。
         // 双引擎一致时与交叉采纳值再平均一次，既保留实时手感、又不脱离校验结果。
         float livePw = LiveStream.avgPowerMw(3000L);
@@ -937,17 +1042,21 @@ public class DashboardPage extends Page {
             if (hasDual && (d.verdict == Fusion.AGREE || d.verdict == Fusion.SELF_ONLY)) {
                 shown = (int) Math.round((baseMw + livePw) / 2.0);
             }
-            tvPower.setText(Fmt.power(shown / 1000.0));
+            set(tvPower, Fmt.power(shown / 1000.0));
         }
         // 1.2.4：充电时整机功率不可能只有几十毫瓦，这种小值来自坏电流/坏单位，宁可显示 -- 也不报错数
-        if (s.charging && baseMw < 50 && livePw < 50) tvPower.setText("--");
+        if (s.charging && baseMw < 50 && livePw < 50) set(tvPower, "--");
         long liveAt = LiveStream.lastTs();
         if (System.currentTimeMillis() - liveAt < 6000L) {
             int lv2 = LiveStream.lastVoltMv();
             int lt = LiveStream.lastTempTenth();
-            if (lv2 > 0) tvVolt.setText(Fmt.volt(lv2));
-            if (lt > 0) tvTemp.setText(Fmt.temp(lt));
+            if (lv2 > 0) set(tvVolt, Fmt.volt(lv2));
+            if (lt > 0) set(tvTemp, Fmt.temp(lt));
         }
+        // 1.3.2：把这一帧采纳的功率记进 60 秒窗口（坏帧不记）
+        int winMw = livePw > 0 ? (int) livePw : baseMw;
+        if (s.charging && winMw < 50) winMw = 0;
+        pushWindow(winMw);
         lastLevel = lv;
         refreshVerify(s);
     }

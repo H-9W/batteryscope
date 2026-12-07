@@ -285,6 +285,28 @@ public final class Updater {
         return f.exists() && f.length() > 50_000 ? f : null;
     }
 
+    /**
+     * 上一次下好的包，而且确实是这次要装的版本（1.3.2）。
+     *
+     * <p>用户下载完、系统安装界面被关掉（或他先点了「以后再说」），包还在缓存里。
+     * 再次打开更新页时不必重下，这里顺手做一遍包名 / 版本校验，通过就直接给「立即安装」。</p>
+     */
+    public static File cachedFor(Context c, Info info) {
+        File f = cachedApk(c);
+        if (f == null) return null;
+        try {
+            PackageManager pm = c.getPackageManager();
+            PackageInfo pi = pm.getPackageArchiveInfo(f.getPath(), 0);
+            if (pi == null) return null;
+            if (!c.getPackageName().equals(pi.packageName)) return null;
+            if (info.ver.length > 0 && compare(versionOf(pi.versionName), info.ver) != 0) return null;
+            if (info.size > 0 && f.length() != info.size) return null;
+            return f;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     public static void clearCache(Context c) {
         File f = new File(c.getCacheDir(), APK_FILE);
         if (f.exists()) f.delete();

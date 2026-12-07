@@ -180,14 +180,33 @@ public class MonitorService extends Service {
             Intent i = new Intent(this, MainActivity.class);
             PendingIntent pi = PendingIntent.getActivity(this, 0, i,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            String txt = String.format("%d%% · %s · %s", s.level,
-                    Fmt.power(s.watt()), Fmt.temp(s.tempTenth));
+
+            // 1.3.2：通知栏不再是干巴巴一个功率 —— 第一行给状态与三条读数，
+            // 展开还能看到电压 / 电流 / 数据源，OS 里瞄一眼就知道手机在充还是在跑。
+            int pct = (int) Math.round(s.levelPct());
+            String state = s.status == android.os.BatteryManager.BATTERY_STATUS_FULL && pct >= 99
+                    ? "已充满"
+                    : (s.charging || s.plugged ? "充电中" : "放电中");
+            String line1 = pct + "% · " + Fmt.power(s.watt()) + " · " + Fmt.temp(s.tempTenth);
+            String source = Shell.active()
+                    ? (Shell.mode() == Shell.Mode.ROOT ? "Root" : "Shizuku")
+                    : "常规模式" + ((s.voltEst || s.curEst) ? "（含估算）" : "");
+            String detail = "功率 " + Fmt.power(s.watt())
+                    + "　电压 " + Fmt.volt(s.voltMv)
+                    + "　温度 " + Fmt.temp(s.tempTenth)
+                    + "\n电流 " + Fmt.current(s.curUa)
+                    + "　数据源 " + source
+                    + "\n采样间隔 " + Prefs.interval() + " 秒 · 前台服务常驻中";
+
             b.setSmallIcon(R.drawable.ic_notify)
-                    .setContentTitle("电量检测系统")
-                    .setContentText(txt)
+                    .setContentTitle(state + " · 电量检测系统")
+                    .setContentText(line1)
+                    .setStyle(new Notification.BigTextStyle().bigText(
+                            line1 + "\n" + detail))
                     .setContentIntent(pi)
                     .setOngoing(true)
-                    .setOnlyAlertOnce(true);
+                    .setOnlyAlertOnce(true)
+                    .setCategory(Notification.CATEGORY_SERVICE);
             nm.notify(NOTIFY_ID, b.build());
         } catch (Throwable ignored) {
         }
