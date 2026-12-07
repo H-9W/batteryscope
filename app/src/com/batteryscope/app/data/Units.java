@@ -134,4 +134,30 @@ public final class Units {
     public static boolean voltPlausible(int mv) {
         return mv >= 3000 && mv <= 4500;
     }
+
+    /**
+     * 1.3.5：有的 ROM（实测这代 OnePlus）框架广播里的 EXTRA_VOLTAGE 直接给 4 mV，
+     * 于是电压永远是 0，功率 = V×I 也就永远是 0。真值读不到时按开路电压曲线估一个，
+     * 界面上会带「≈」，不冒充实测。
+     */
+    private static final int[] OCV_LEVEL = {0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
+    private static final int[] OCV_MV = {3300, 3500, 3650, 3710, 3780, 3830,
+            3900, 3970, 4050, 4150, 4330};
+
+    public static int estimateVoltMv(int level, boolean charging) {
+        int lv = Math.max(0, Math.min(100, level));
+        int mv = 3830;
+        for (int i = 1; i < OCV_LEVEL.length; i++) {
+            if (lv <= OCV_LEVEL[i]) {
+                int a = OCV_LEVEL[i - 1], b = OCV_LEVEL[i];
+                int va = OCV_MV[i - 1], vb = OCV_MV[i];
+                float t = b == a ? 0f : (lv - a) / (float) (b - a);
+                mv = (int) (va + (vb - va) * t);
+                break;
+            }
+        }
+        // 充电时端电压比开路电压高一档，估个 +0.1 V 的量级
+        if (charging) mv += 100;
+        return mv;
+    }
 }

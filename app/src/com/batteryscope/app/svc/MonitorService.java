@@ -22,6 +22,7 @@ import com.batteryscope.app.core.Shell;
 import com.batteryscope.app.core.LiveStream;
 import com.batteryscope.app.data.BatteryReader;
 import com.batteryscope.app.data.ChargeTracker;
+import com.batteryscope.app.data.Estimate;
 import com.batteryscope.app.data.Repo;
 import com.batteryscope.app.data.Snap;
 import com.batteryscope.app.data.StatsEngine;
@@ -30,7 +31,10 @@ import com.batteryscope.app.ui.MainActivity;
 public class MonitorService extends Service {
 
     public static final int NOTIFY_ID = 1001;
+    /** 1.3.4：电量提醒用单独的条件与 ID，不覆盖常驻采样通知 */
+    public static final int NOTIFY_ALERT = 1002;
     private static final String CH = "monitor";
+    private static final String CH_ALERT = "alert";
 
     private Handler h;
     private BatteryReader reader;
@@ -40,6 +44,10 @@ public class MonitorService extends Service {
     /** 充电会话跟踪：插拔一次记一条，详情页的「充电记录」全靠它 */
     private final ChargeTracker tracker = new ChargeTracker();
     private long lastWidget = 0;
+    /** 1.3.4 提醒状态：上次因低电量提醒时的电量、本轮充电是否已报过「可以拔了」 */
+    private int lowMark = 0;
+    private boolean fullMark = false;
+    private long lastAlertAt = 0;
 
     @Override
     public void onCreate() {
@@ -110,6 +118,12 @@ public class MonitorService extends Service {
             c.setShowBadge(false);
             c.setDescription("实时采集电量、功率、电压与温度");
             nm.createNotificationChannel(c);
+            // 1.3.4：提醒要能弹出并响一下，单独一个渠道，用户也能在系统设置里单独静音它
+            NotificationChannel a = new NotificationChannel(CH_ALERT, "电量提醒",
+                    NotificationManager.IMPORTANCE_DEFAULT);
+            a.setShowBadge(true);
+            a.setDescription("电量低于阈值或充到 90% 时提醒一次");
+            nm.createNotificationChannel(a);
         }
     }
 
@@ -137,6 +151,8 @@ public class MonitorService extends Service {
                     updateNotification(s);
                     lastNotify = now;
                 }
+                // 1.3.4：低电量 / 充满提醒（自己算时机，不受 5 秒刷新节流影响）
+                maybeAlert(s);
                 // 桌面小组件在服务运行期间每 30 秒刷新一次，不靠系统 30 分钟的默认节拍
                 if (now - lastWidget > 30000L) {
                     lastWidget = now;
@@ -218,32 +234,93 @@ public class MonitorService extends Service {
     }
 
     /**
-     * 1.3.3：通知栏里的「还剩多久」。
+     * 1.3.4：低电量 / 充满提醒。
      *
-     * <p>口径和首页表盘一致：充电用「满充容量 − 库仑计数 ÷ 电流」，放电用「库仑计数 ÷ 电流」，
-     * 电流取绝对值（这台机型瞬时电流会正负跳）。读不到计数器、或电流太小 / 时间离谱时返回空串，
-     * 宁可不写，也不给一个天文数字。</p>
+     * <p>只在「插着电」和「在用电池」两种状态下各管一件事：</p>
+     * <ul>
+     *   <li>放电：电量掉到阈值以下提醒一次；之后每再降 5% 才再说一次，避免 19%↔18% 来回跳就狂响；</li>
+     *   <li>充电：到 90% 提醒一次「可以拔了」，掉回 88% 以下才重新武装，充满后再插拔也不会重复轰炸；</li>
+     *   <li>插上电立刻把低电量标记清掉，所以第二天再掉到 20% 就是新的一轮；</li>
+     *   <li>两次提醒之间留 10 分钟冷却，兜住「插拔切换瞬间状态来回抖」的边界情况。</li>
+     * </ul>
+     */
+    private void maybeAlert(Snap s) {
+        try {
+            if (!Prefs.alertOn()) return;
+            int pct = (int) Math.round(s.levelPct());
+            boolean plugged = s.charging || s.plugged;
+            if (plugged) {
+                lowMark = 0;
+                if (pct < 88) fullMark = false;
+                if (Prefs.alertFull() && pct >= 90 && !fullMark) {
+                    fullMark = true;
+                    alert("已充到 " + pct + "% · 可以拔了",
+                            "继续插着就进涓流充电了",
+                            "已经充到 " + pct + "%。长期挂满电会让电池一直绷在高电压，"
+                                    + "拔掉后放电到 80% 左右再充，对循环寿命更友好。");
+                }
+                return;
+            }
+            fullMark = false;
+            int th = Prefs.alertLow();
+            if (pct > th) {
+                // 回升到阈值以上（换了块电池 / 刚开机读到旧值）就重新武装
+                if (pct > th + 3) lowMark = 0;
+                return;
+            }
+            if (lowMark != 0 && pct > lowMark - 5) return;
+            lowMark = pct;
+            long ms = Estimate.dischargeMs(s);
+            String eta = ms > 0 ? "按当前电流估算还能用 " + Fmt.dur(ms) + "。" : "";
+            alert("电量偏低 · " + pct + "%",
+                    eta.length() > 0 ? eta + "建议先找个充电器" : "电量见底，建议马上充电",
+                    eta + "电量低于 " + th + "% 后每再降 5% 会再提醒一次，"
+                            + "插上电就停止；不想收这类提醒可以在「设置 → 电量提醒」关掉。");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void alert(String title, String text, String big) {
+        long now = System.currentTimeMillis();
+        if (now - lastAlertAt < 10L * 60_000L) return;
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        if (Build.VERSION.SDK_INT >= 24 && !nm.areNotificationsEnabled()) return;
+        lastAlertAt = now;
+        try {
+            Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                    ? new Notification.Builder(this, CH_ALERT) : new Notification.Builder(this);
+            Intent i = new Intent(this, MainActivity.class);
+            PendingIntent pi = PendingIntent.getActivity(this, 1, i,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            b.setSmallIcon(R.drawable.ic_notify)
+                    .setContentTitle(title)
+                    .setContentText(text)
+                    .setStyle(new Notification.BigTextStyle().bigText(big))
+                    .setContentIntent(pi)
+                    .setAutoCancel(true)
+                    .setOnlyAlertOnce(true)
+                    .setCategory(Notification.CATEGORY_STATUS);
+            nm.notify(NOTIFY_ALERT, b.build());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 1.3.4：通知栏的「还剩多久」，口径全部来自 {@link Estimate}。
+     *
+     * <p>1.3.3 这里是自己抄了一遍公式、还用了瞬时电流 —— 瞬时电流正负跳，
+     * 同一时刻表盘和通知栏会写出两个不同的时间。现在统一走 Estimate（60 秒均值 + 合理带）。</p>
      */
     private static String etaLine(Snap s) {
         try {
             if (s.status == android.os.BatteryManager.BATTERY_STATUS_FULL) return "已充满";
-            int pct = (int) Math.round(s.levelPct());
-            double iua = Math.abs(s.curUa);
-            if (iua < 500) return "剩余时间待定";
             if (s.charging) {
-                double full = s.fullUah;
-                if (full <= 0 && s.ccUah > 0 && pct >= 5) full = s.ccUah * 100.0 / pct;
-                if (full <= 0 || s.ccUah <= 0) return "剩余时间待定";
-                double rest = full - s.ccUah;
-                if (rest < 1) return "剩余时间待定";
-                long ms = (long) (rest / iua * 3600_000L);
-                if (ms > 30L * 3600_000L) return "剩余时间待定";
-                return "预计 " + Fmt.dur(ms) + "后充满";
+                long ms = Estimate.chargeMs(s);
+                return ms > 0 ? "预计 " + Fmt.dur(ms) + "后充满" : "剩余时间待定";
             }
-            if (s.ccUah <= 0) return "剩余时间待定";
-            long ms = (long) (s.ccUah / iua * 3600_000L);
-            if (ms <= 0 || ms > 200L * 3600_000L) return "剩余时间待定";
-            return "预计还能用 " + Fmt.dur(ms);
+            long ms = Estimate.dischargeMs(s);
+            return ms > 0 ? "预计还能用 " + Fmt.dur(ms) : "剩余时间待定";
         } catch (Throwable t) {
             return "剩余时间待定";
         }

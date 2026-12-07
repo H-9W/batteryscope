@@ -24,6 +24,8 @@ public final class Meter {
     public String name = "";
     /** 这一帧是怎么来的（"瞬时直读" / "电荷积分 90s 窗" …） */
     public String method = "";
+    /** 1.3.5：窗口铺满、电荷计数器确实没净变化 —— 「0」是一个结论，不是缺数据 */
+    public boolean zeroValid;
     /** 引擎自己标出的异常/降级原因，可为空 */
     public String note = "";
 

@@ -48,6 +48,8 @@ public final class LiveStream {
     private static volatile Context appCtx;
     private static volatile Runnable onSample;
     private static volatile boolean privileged = false;
+    /** 1.3.5：这一帧的电压是按电量估出来的（框架广播给的电压不可用），界面要标「≈」 */
+    private static volatile boolean voltEstimated = false;
     /** 1.1.3：前台服务常驻持有。界面切页 / 退到后台只减引用，不销毁常驻进程 */
     private static volatile boolean pinned = false;
 
@@ -137,9 +139,11 @@ public final class LiveStream {
                     try {
                         long ts = lastTs();
                         long now = System.currentTimeMillis();
-                        if (ts > 0 && now - ts > 2400L) {
+                        // 1.3.5：从来没有样本来过（常规模式 / 特权通道还没建起来）也要先喂一帧，
+                        // 否则 lastTs()==0 时这里永远不采样，图表一直停在「正在建立实时数据流…」
+                        if (ts <= 0 || now - ts > 2400L) {
                             fs.sample();
-                            if (now - ts > 7000L) {
+                            if (ts > 0 && now - ts > 7000L) {
                                 // 假死：销毁后 readLine 立刻返回，循环会自动重开一条会话
                                 destroy(curProc);
                                 curProc = null;
@@ -167,6 +171,11 @@ public final class LiveStream {
     /** 每来一帧回调一次（在后台线程，调用方需自行切主线程） */
     public static void setOnSample(Runnable r) {
         onSample = r;
+    }
+
+    /** 当前电压是否来自估算（不是实测），界面据此加「≈」 */
+    public static boolean voltEstimated() {
+        return voltEstimated;
     }
 
     // ---------------------------------------------------------------- 读取
@@ -402,6 +411,7 @@ public final class LiveStream {
             refreshScreen();
             int curUa = Units.toMicroAmp("live", curRaw, voltMv, screenNow, charging);
             append(curUa, voltMv, tempTenth, ccRaw);
+            voltEstimated = false;
             return true;
         } catch (Throwable t) {
             return false;
@@ -457,6 +467,7 @@ public final class LiveStream {
         private long lastAt;
         private long lastScreenAt;
         private boolean screenOn = true;
+        private int lastUa = 0;
 
         FrameworkSampler(Context c) {
             this.ctx = c;
@@ -468,6 +479,8 @@ public final class LiveStream {
             int voltMv = 0;
             int tempTenth = 0;
             boolean charging = false;
+            int estimateLevel = 50;
+            boolean voltEst = false;
             try {
                 // 1.2.5：电池广播每秒最多取一次。5Hz 每帧都问一次系统太浪费，
                 // 电压/温度本来就只有 1Hz 级的变化，缓存不影响精度。
@@ -482,10 +495,16 @@ public final class LiveStream {
                     int st = lastIntent.getIntExtra(BatteryManager.EXTRA_STATUS, 0);
                     charging = st == BatteryManager.BATTERY_STATUS_CHARGING
                             || st == BatteryManager.BATTERY_STATUS_FULL;
+                    int lv = lastIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                    int sc = lastIntent.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+                    if (lv >= 0 && sc > 0) estimateLevel = (int) (lv * 100L / sc);
                 }
             } catch (Throwable ignored) {
             }
-            if (!Units.voltPlausible(voltMv)) voltMv = 0;
+            if (!Units.voltPlausible(voltMv)) {
+                voltMv = Units.estimateVoltMv(estimateLevel, charging);
+                voltEst = true;
+            }
             // 1.2.6：亮屏状态每秒查一次，判电流单位时要用
             long now = System.currentTimeMillis();
             if (now - lastScreenAt > 1000L) {
@@ -511,7 +530,12 @@ public final class LiveStream {
                 }
             } catch (Throwable ignored) {
             }
+            // 1.3.5：框架的 CURRENT_NOW 会偶发返回 0 或几毫安的垃圾值，直接记下去会在曲线上
+            // 扎出一串假尖底，看上去就是「一直在同一个数上下乱跳」。小于 3 mA 当没读到，沿用上一帧。
+            if (Math.abs(curUa) < 3000) curUa = lastUa;
+            else lastUa = curUa;
             append(curUa, voltMv, tempTenth, cc);
+            voltEstimated = voltEst;
         }
     }
 

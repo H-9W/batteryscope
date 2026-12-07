@@ -28,6 +28,7 @@ public class NavBar extends View {
     private float indicator = 0f;
     private OnTab cb;
     private boolean dragging = false;
+    private float downX = 0f;
     private int downIndex = 0;
     private ValueAnimator anim;
 
@@ -190,22 +191,32 @@ public class NavBar extends View {
         float itemW = (w - margin * 2) / LABELS.length;
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                // 1.3.5：按下时不再把高亮块拽到手指底下 —— 原来点一下没滑动就松手，
+                // 高亮块会先「往左飘」再弹回原位，看着像导航栏在乱跳
                 if (anim != null) anim.cancel();
-                dragging = true;
+                dragging = false;
+                downX = e.getX();
                 downIndex = selected;
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                if (!dragging) {
+                    // 横向意图明确才接管，避免轻点 / 纵向滑动时误移动高亮块
+                    if (Math.abs(e.getX() - downX) > Ui.dpf(6)) {
+                        dragging = true;
+                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                    } else {
+                        return true;
+                    }
+                }
                 indicator = clampPos((e.getX() - margin) / itemW - 0.5f);
                 invalidate();
                 return true;
-            case MotionEvent.ACTION_MOVE:
-                if (dragging) {
-                    indicator = clampPos((e.getX() - margin) / itemW - 0.5f);
-                    invalidate();
-                }
-                return true;
             case MotionEvent.ACTION_UP: {
-                if (!dragging) return true;
+                int target = dragging
+                        ? Math.max(0, Math.min(LABELS.length - 1, Math.round(indicator)))
+                        : Math.max(0, Math.min(LABELS.length - 1,
+                        (int) Math.floor((e.getX() - margin) / itemW)));
                 dragging = false;
-                int target = Math.max(0, Math.min(LABELS.length - 1, Math.round(indicator)));
                 setSelected(target, true);
                 if (target != downIndex && cb != null) cb.onTab(target);
                 performClick();

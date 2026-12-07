@@ -26,7 +26,7 @@
 | 权限 | 用途 |
 | --- | --- |
 | `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_SPECIAL_USE` | 常驻前台服务按设定间隔采样电量数据 |
-| `POST_NOTIFICATIONS` | 前台服务通知与采样状态提示 |
+| `POST_NOTIFICATIONS` | 前台服务通知与采样状态提示；1.3.4 起低电量与充满提醒也走它（本地判断、本地发通知，不出设备） |
 | `RECEIVE_BOOT_COMPLETED` | 重启后恢复采样，保持损耗统计连续 |
 | `PACKAGE_USAGE_STATS`（需用户手动授权） | 识别前台应用，把耗电归因到具体 App |
 | `QUERY_ALL_PACKAGES` | 把 UID 解析成应用名称 / 图标 |

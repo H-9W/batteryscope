@@ -205,7 +205,15 @@ public class Sheet {
         t.setTextSize(13);
         t.setTypeface(Ui.SEMI);
         t.setGravity(Gravity.CENTER);
-        t.setPadding(Ui.dp(16), Ui.dp(11), Ui.dp(16), Ui.dp(11));
+        t.setSingleLine(true);
+        // 1.3.5：二级页底部两个按钮等宽，长标签（「看数据怎么来的」）在窄屏上会自动缩字号，
+        // 不再被裁成「看数据怎么…」或半个字
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            t.setAutoSizeTextTypeUniformWithConfiguration(9, 13, 1,
+                    android.util.TypedValue.COMPLEX_UNIT_SP);
+        }
+        t.setPadding(Ui.dp(14), Ui.dp(11), Ui.dp(14), Ui.dp(11));
+        t.setMinHeight(Ui.dp(42));
         if (primary) {
             t.setTextColor(0xFFFFFFFF);
             t.setBackground(Shapes.gradient(C.accent, C.accentAlt, 18,
@@ -236,13 +244,19 @@ public class Sheet {
                             String primaryLabel, final Runnable pr) {
         footer.removeAllViews();
         footer.setVisibility(View.VISIBLE);
+        // 两个按钮必须严格等宽：靠中间一枚 9dp 的占位撑开间距，
+        // 而不是给其中一个加 margin（那样两个按钮会差 9dp，看着一大一小）
         TextView a = button(secondaryLabel, false, sr);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.weight = 1f;
-        lp.rightMargin = Ui.dp(9);
+        TextView b = button(primaryLabel, true, pr);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        // 占位撑间距的 View 必须给死高度：给 WRAP_CONTENT 时它会被父行拉成整屏高，
+        // 底部按钮行于是吃掉全部纵向空间，正文滚动区被挤成 0 —— 二级页看着就是空白。
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(Ui.dp(9), Math.max(1, Ui.dp(1)));
         footer.addView(a, lp);
-        footer.addView(button(primaryLabel, true, pr), Ui.lpw(1));
+        footer.addView(new View(host), sp);
+        footer.addView(b, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
     }
 
     /** 左标题 + 右说明的信息行（二级页面里的轻量排版） */

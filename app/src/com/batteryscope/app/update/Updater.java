@@ -229,6 +229,56 @@ public final class Updater {
             apk.delete();
             throw new IOException("安装包版本不符：" + pi.versionName + " ≠ " + info.versionName());
         }
+        // 1.3.4：签名必须和本机装的那份一致，否则系统一定拒绝覆盖安装。
+        // 真机上就踩到过：旧版是用另一把密钥签的，下载完整、版本也对，
+        // 点了「安装」系统才报 INSTALL_FAILED_UPDATE_INCOMPATIBLE，白白高兴一场。
+        if (!signatureMatches(c, apk.getPath())) {
+            apk.delete();
+            throw new IOException("这个安装包的签名和本机不一致，系统不会允许覆盖安装。"
+                    + "旧版可能是用另一把密钥签的，只能先卸载旧版再装新版（卸载会清掉历史记录）。");
+        }
+    }
+
+    /**
+     * 下载到的 APK 与本机已装应用的签名是否一致。
+     *
+     * <p>任意一方读不到签名（极老的 ROM / 没给权限）时返回 true ——
+     * 这里只拦「明确不一致」的情况，不在信息不足时误伤正常更新。</p>
+     */
+    private static boolean signatureMatches(Context c, String apkPath) {
+        try {
+            PackageManager pm = c.getPackageManager();
+            int flag = Build.VERSION.SDK_INT >= 28
+                    ? PackageManager.GET_SIGNING_CERTIFICATES
+                    : PackageManager.GET_SIGNATURES;
+            android.content.pm.Signature[] mine = signaturesOf(pm.getPackageInfo(c.getPackageName(), flag));
+            android.content.pm.Signature[] theirs = signaturesOf(pm.getPackageArchiveInfo(apkPath, flag));
+            if (mine == null || theirs == null || mine.length == 0 || theirs.length == 0) return true;
+            for (android.content.pm.Signature a : mine) {
+                boolean hit = false;
+                for (android.content.pm.Signature b : theirs) {
+                    if (a.equals(b)) {
+                        hit = true;
+                        break;
+                    }
+                }
+                if (!hit) return false;
+            }
+            return true;
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    private static android.content.pm.Signature[] signaturesOf(PackageInfo pi) {
+        if (pi == null) return null;
+        if (Build.VERSION.SDK_INT >= 28) {
+            if (pi.signingInfo == null) return null;
+            return pi.signingInfo.hasMultipleSigners()
+                    ? pi.signingInfo.getApkContentsSigners()
+                    : pi.signingInfo.getSigningCertificateHistory();
+        }
+        return pi.signatures;
     }
 
     // ------------------------------------------------------------ 安装
@@ -301,6 +351,8 @@ public final class Updater {
             if (!c.getPackageName().equals(pi.packageName)) return null;
             if (info.ver.length > 0 && compare(versionOf(pi.versionName), info.ver) != 0) return null;
             if (info.size > 0 && f.length() != info.size) return null;
+            // 1.3.4：签名不一致的包就别摆「立即安装」了，点了只会被系统拒
+            if (!signatureMatches(c, f.getPath())) return null;
             return f;
         } catch (Throwable t) {
             return null;

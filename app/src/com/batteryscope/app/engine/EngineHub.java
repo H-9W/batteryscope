@@ -89,6 +89,18 @@ public final class EngineHub {
         lastAt = 0;
     }
 
+    /**
+     * 只把这一帧喂给第三方引擎的历史窗口，不做融合。
+     *
+     * <p>1.3.5：第三方引擎以前只在界面刷新时才 push，页面一关、屏幕一黑就不再积累样本，
+     * 45 秒窗口永远铺不满 —— 表现就是设置页一直「等待电荷窗口」。后台快速采样线程
+     * 每 4 秒调一次这里，窗口就能自己走完。</p>
+     */
+    public static void feed(Snap s) {
+        if (s == null || !dualOn()) return;
+        ((ThirdPartyProvider) THIRD).pushSample(s);
+    }
+
     /** 供设置页显示状态 */
     public static String stateText() {
         if (!dualOn()) return "仅自研引擎";

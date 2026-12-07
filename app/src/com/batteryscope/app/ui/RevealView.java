@@ -23,7 +23,7 @@ import com.batteryscope.app.Ui;
  */
 public class RevealView extends View {
 
-    private static final long DUR = 460L;
+    private static final long DUR = 420L;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -33,7 +33,8 @@ public class RevealView extends View {
     private final Path mask = new Path();
     private final Path hole = new Path();
 
-    private Bitmap shot;
+    private Bitmap shot;      // 旧主题快照（画在圆孔外）
+    private Bitmap fresh;     // 新主题快照（画在圆孔内）
     private float cx, cy, maxR, curR;
     private long startAt;
     private boolean running;
@@ -45,8 +46,16 @@ public class RevealView extends View {
         setFocusable(false);
     }
 
-    public void start(Bitmap b, float x, float y, Runnable onDone) {
-        shot = b;
+    /**
+     * 1.3.5：新旧两张快照。
+     *
+     * <p>旧做法只在圆孔里露「活的新界面」—— 于是揭示的每一帧都要把整页玻璃卡片重绘一遍
+     * （每张卡还要采样模糊位图），460ms 里掉的帧肉眼可见。现在新界面也先拍成一张快照，
+     * 揭示过程只是两次位图绘制，稳定 60fps。</p>
+     */
+    public void start(Bitmap oldShot, Bitmap newShot, float x, float y, Runnable onDone) {
+        shot = oldShot;
+        fresh = newShot;
         cx = x;
         cy = y;
         done = onDone;
@@ -95,20 +104,31 @@ public class RevealView extends View {
         if (curR < maxR - 0.5f) {
             src.set(0, 0, shot.getWidth(), shot.getHeight());
             dst.set(0, 0, w, h);
-            // 旧主题只留在圆孔外面：矩形减去圆
             hole.reset();
             hole.addCircle(cx, cy, Math.max(0.5f, curR), Path.Direction.CW);
-            mask.reset();
-            mask.addRect(full, Path.Direction.CW);
-            mask.op(hole, Path.Op.DIFFERENCE);
-            c.save();
-            c.clipPath(mask);
+            // 新主题快照只在圆孔里可见：先画整片旧的，再用圆形裁剪盖上新的一张
             c.drawBitmap(shot, src, dst, paint);
-            c.restore();
+            if (fresh != null && !fresh.isRecycled()) {
+                // 1.3.5：不要用 clipPath(Path, Region.Op) —— 硬件加速画布只接受默认的 INTERSECT，
+                // 传 REPLACE 在部分 GPU / ROM 上直接抛异常闪退。圆是凸多边形，默认裁剪就够
+                boolean saved = false;
+                try {
+                    c.save();
+                    saved = true;
+                    c.clipPath(hole);
+                    c.drawBitmap(fresh, null, dst, paint);
+                } catch (Throwable ignored) {
+                    // 万一这台机器连凸路径裁剪都不支持，就整张画上，至少不闪退
+                    if (fresh != null && !fresh.isRecycled()) c.drawBitmap(fresh, null, dst, paint);
+                } finally {
+                    if (saved) c.restore();
+                }
+            }
 
+            // 圆孔边缘一圈细环，让「新主题长出来」有边界感
             ring.setStyle(Paint.Style.STROKE);
-            ring.setStrokeWidth(Ui.dpf(1.6f));
-            ring.setColor(C.withAlpha(C.accent, 0.22f * (1f - t)));
+            ring.setStrokeWidth(Ui.dpf(1.4f));
+            ring.setColor(C.withAlpha(C.accent, 0.20f * (1f - t)));
             c.drawCircle(cx, cy, curR, ring);
 
             paint.setAlpha(255);
@@ -124,8 +144,17 @@ public class RevealView extends View {
         if (!running) return;
         running = false;
         removeCallbacks(frame);
-        Runnable r = done;
+        final Runnable r = done;
         done = null;
-        if (r != null) r.run();
+        if (r == null) return;
+        // 关键：不能在这一帧的 onDraw 里就把位图回收掉 —— 位图此刻还被本帧的
+        // 绘制指令引用着，立刻 recycle 会让渲染线程报「trying to use a recycled bitmap」而闪退。
+        // 推到下一帧再收，界面已经换完，用户看不到这一帧的差别。
+        post(new Runnable() {
+            @Override
+            public void run() {
+                r.run();
+            }
+        });
     }
 }

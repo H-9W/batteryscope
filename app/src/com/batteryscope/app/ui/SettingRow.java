@@ -26,11 +26,24 @@ public final class SettingRow {
                                   String title, String sub, View trailing) {
         LinearLayout row = Ui.row(c);
         row.setPadding(0, Ui.dp(9), 0, Ui.dp(9));
+        // 1.3.5：行高统一。右边挂开关 / 小按钮 / 纯文字时高度会差一截，看着一行高一行矮
+        row.setMinimumHeight(Ui.dp(54));
 
-        TextView icon = Ui.tv(c, glyph, 13, Ui.SEMI, color);
-        icon.setGravity(Gravity.CENTER);
-        icon.setBackground(Shapes.round(C.withAlpha(color, C.dark ? 0.22f : 0.12f), 10));
-        row.addView(icon, new LinearLayout.LayoutParams(Ui.dp(30), Ui.dp(30)));
+        LinearLayout iconBox = Ui.row(c);
+        iconBox.setGravity(Gravity.CENTER);
+        iconBox.setBackground(Shapes.round(C.withAlpha(color, C.dark ? 0.22f : 0.12f), 10));
+        int g = Glyph.from(glyph);
+        if (g >= 0) {
+            // 1.3.5：图上不再是单个汉字，避免不同机型的字体回退把图标压歪
+            iconBox.addView(new Glyph(c, g, color),
+                    new LinearLayout.LayoutParams(Ui.dp(19), Ui.dp(19)));
+        } else {
+            TextView icon = Ui.tv(c, glyph, 13, Ui.SEMI, color);
+            icon.setGravity(Gravity.CENTER);
+            icon.setIncludeFontPadding(false);
+            iconBox.addView(icon);
+        }
+        row.addView(iconBox, new LinearLayout.LayoutParams(Ui.dp(30), Ui.dp(30)));
 
         LinearLayout mid = Ui.column(c);
         mid.setPadding(Ui.dp(11), 0, Ui.dp(8), 0);

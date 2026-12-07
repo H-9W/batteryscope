@@ -81,7 +81,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         Ui.init(this);
-        C.applyTheme(Prefs.themeMode());
+        C.applyTheme(0);   // 1.3.5：不再提供主题切换，固定浅色
         windowRoot = new FrameLayout(this);
         setContentView(windowRoot);
         buildUi();
@@ -528,15 +528,18 @@ public class MainActivity extends Activity {
             recycle(shot);
             return;
         }
+        // 1.3.5：新界面也拍一张。揭示期间只画两张位图，底层不再重绘玻璃卡片，卡顿消失
+        Bitmap fresh = snapshot(false);
         float w = v.getWidth() > 0 ? v.getWidth() : windowRoot.getWidth();
         float h = v.getHeight() > 0 ? v.getHeight() : windowRoot.getHeight();
         final float cx = veilX > 0 ? Math.min(veilX, w) : w * 0.5f;
         final float cy = veilY > 0 ? Math.min(veilY, h) : h * 0.55f;
-        v.start(shot, cx, cy, new Runnable() {
+        v.start(shot, fresh, cx, cy, new Runnable() {
             @Override
             public void run() {
                 dropVeil(v);
                 recycle(shot);
+                recycle(fresh);
             }
         });
         // 兜底：动画被打断（退到后台 / 被新换肤取消）也要移除，否则会挡住整个界面
@@ -545,6 +548,7 @@ public class MainActivity extends Activity {
             public void run() {
                 dropVeil(v);
                 recycle(shot);
+                recycle(fresh);
             }
         }, 1200);
     }
@@ -578,7 +582,12 @@ public class MainActivity extends Activity {
     }
 
     private Bitmap snapshot() {
-        purgeVeils();
+        return snapshot(true);
+    }
+
+    /** purge=true 时先收起揭示层；给「新界面」拍快照时必须传 false，否则会把正在播的揭示层一起删掉 */
+    private Bitmap snapshot(boolean purge) {
+        if (purge) purgeVeils();
         try {
             int w = root != null ? root.getWidth() : 0;
             int h = root != null ? root.getHeight() : 0;

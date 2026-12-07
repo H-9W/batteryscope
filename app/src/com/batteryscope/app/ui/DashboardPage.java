@@ -14,6 +14,7 @@ import com.batteryscope.app.Ui;
 import com.batteryscope.app.core.LiveStream;
 import com.batteryscope.app.core.Shell;
 import com.batteryscope.app.data.BatteryReader;
+import com.batteryscope.app.data.Estimate;
 import com.batteryscope.app.data.PowerVerify;
 import com.batteryscope.app.data.Repo;
 import com.batteryscope.app.data.Snap;
@@ -1081,32 +1082,15 @@ public class DashboardPage extends Page {
     }
 
     private String eta(Snap s) {
-        if (s.status == android.os.BatteryManager.BATTERY_STATUS_FULL) return "";
-        // 瞬时电流在这台机型上会正负来回跳，ETA 必须用一分钟均值，否则时间会算出天文数字
-        double iua = Math.abs(s.curUa);
-        float live = LiveStream.avgAbsCurUa(60000L);
-        if (live > 0) iua = live;
+        // 1.3.4：口径统一搬到 Estimate，首页 / 通知栏 / 提醒三处不再各算各的
         int pct = s.scale > 0 ? Math.round(s.level * 100f / s.scale) : s.level;
-        if (pct >= 100) return "";
+        if (s.status == android.os.BatteryManager.BATTERY_STATUS_FULL || pct >= 100) return "";
         if (s.charging) {
-            // 有些 ROM 读不到 charge_full_design / charge_full，这时用「当前库仑计数 ÷ 当前百分比」反推满充容量，
-            // 否则满充容量按 charge_counter 兜底会算出 0 剩余，ETA 直接空着
-            double fullUah = s.fullUah;
-            if (fullUah <= 0 && s.ccUah > 0 && pct >= 5) fullUah = s.ccUah * 100.0 / pct;
-            if (fullUah <= 0 || s.ccUah <= 0) return "";
-            double rest = fullUah - s.ccUah;
-            if (rest < 1) return "";
-            if (iua < 500) return "";
-            long ms = (long) (rest / iua * 3600_000L);
-            // 充电末端是涓流，估算会飘到几十小时，超过 30 小时就不值得显示
-            if (ms > 30L * 3600_000L) return "";
-            return "≈" + shortDur(ms) + " 充满";
+            long ms = Estimate.chargeMs(s);
+            return ms <= 0 ? "" : "≈" + shortDur(ms) + " 充满";
         }
-        if (s.ccUah <= 0) return "可用时间 --";
-        if (iua < 500) return "可用时间 --";
-        long ms = (long) (s.ccUah / iua * 3600_000L);
-        if (ms <= 0 || ms > 200L * 3600_000L) return "可用时间 --";
-        return "≈" + shortDur(ms) + " 可用";
+        long ms = Estimate.dischargeMs(s);
+        return ms <= 0 ? "可用时间 --" : "≈" + shortDur(ms) + " 可用";
     }
 
     private void refreshAgg() {

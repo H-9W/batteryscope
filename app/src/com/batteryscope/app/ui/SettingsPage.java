@@ -18,6 +18,7 @@ import com.batteryscope.app.C;
 import com.batteryscope.app.Fmt;
 import com.batteryscope.app.Prefs;
 import com.batteryscope.app.Ui;
+import com.batteryscope.app.Version;
 import com.batteryscope.app.core.Shell;
 import com.batteryscope.app.core.ShizukuBridge;
 import com.batteryscope.app.data.BatteryReader;
@@ -33,10 +34,20 @@ public class SettingsPage extends Page {
     private LinearLayout engineBox;
     private TextView enginePill, engineSelf, engineThird, engineSelfTag, engineThirdTag,
             engineScore, engineNote;
+    /** 1.3.5：折叠分组的右侧摘要，改完设置就地更新，不用整页重建 */
+    private TextView sumEngine, sumChannel, sumData, sumAlert, sumSample;
+    /** 1.3.5：三张二级页入口右侧的摘要，改完设置就地刷新 */
+    private TextView alertVal, dataVal, aboutVal, lastEntryVal;
+    /** group() 追加的那个卡片的内容容器，后续行直接往里 add */
+    private LinearLayout groupBody;
 
     private static final String[] INTERVALS = {"1 秒", "5 秒", "10 秒", "1 分钟"};
     private static final int[] INTERVAL_SEC = {1, 5, 10, 60};
-    private static final String[] THEMES = {"跟随系统", "浅色", "深色"};
+    /** 1.3.4 电量提醒阈值：低电量提醒的触发线 */
+    private static final String[] LOW_LABELS = {"15%", "20%", "25%"};
+    private static final int[] LOW_VALUES = {15, 20, 25};
+    /** 引擎卡自刷（1.3.5：第三方窗口在后台推进，页面不重建也要能看见） */
+    private Runnable heroTick;
 
     public SettingsPage(MainActivity h) {
         super(h);
@@ -44,7 +55,7 @@ public class SettingsPage extends Page {
 
     @Override
     public void build() {
-        header("设置", "双引擎检测 · 采样 · 外观 · 数据");
+        header("设置", "轻点分组展开 · 常用项在前两组");
 
         // ---------------- 双引擎状态（1.3 置顶：先告诉用户「现在是谁在测、准不准」）
         GlassCard hero = card(28, 18);
@@ -108,23 +119,19 @@ public class SettingsPage extends Page {
         });
         add(hero, 0);
 
-        // ---------------- 引擎开关
-        section("检测引擎", "两套独立实现 · 双向交叉");
-        GlassCard eng = card(26, 16);
+        // ---------------- 引擎开关（1.3.5：折叠组）
+        group("引", C.accent, "检测引擎", engineSummary(), true);
         engineBox = Ui.column(ctx);
-        eng.addView(engineBox);
-        add(eng, 0);
+        groupBody.addView(engineBox);
 
         // ---------------- 激活通道
-        section("数据通道", "只读命令");
-        GlassCard act = card(26, 16);
+        group("通", C.green, "数据通道", channelSummary(), false);
         actBox = Ui.column(ctx);
-        act.addView(actBox);
-        add(act, 0);
+        groupBody.addView(actBox);
 
         // ---------------- 采样与外观
-        section("采样与外观", null);
-        GlassCard app = card(26, 16);
+        group("样", C.accentAlt, "采样与外观", sampleSummary(), true);
+        LinearLayout app = groupBody;
 
         app.addView(SettingRow.of(ctx, "采", C.accent, "采样间隔",
                 "改完立即重启采样服务，历史数据不受影响", null));
@@ -134,32 +141,13 @@ public class SettingsPage extends Page {
             public void onPick(int index) {
                 Prefs.interval(INTERVAL_SEC[index]);
                 host.restartSampling();
+                if (sumSample != null) sumSample.setText(sampleSummary());
             }
         });
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(38));
         ilp.topMargin = Ui.dp(2);
         app.addView(ic, ilp);
-
-        app.addView(divider());
-
-        app.addView(SettingRow.of(ctx, "主", C.accentAlt, "主题",
-                "换肤从你点的位置圆形扩散，不重启界面", null));
-        Chips tc = new Chips(ctx);
-        tc.setup(THEMES, Prefs.themeMode() + 1, new Chips.OnPick() {
-            @Override
-            public void onPick(int index) {
-                int[] xy = new int[2];
-                tc.getLocationInWindow(xy);
-                host.applyThemeMode(index - 1,
-                        xy[0] + tc.getWidth() / 2f,
-                        xy[1] + tc.getHeight() / 2f);
-            }
-        });
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(38));
-        tlp.topMargin = Ui.dp(2);
-        app.addView(tc, tlp);
 
         app.addView(divider());
 
@@ -211,227 +199,45 @@ public class SettingsPage extends Page {
                             }
                         }));
         app.addView(ur);
-        add(app, 0);
 
-        // ---------------- 数据
-        section("数据与导出", null);
-        GlassCard dc = card(26, 16);
-        dataBox = Ui.column(ctx);
-        dc.addView(dataBox);
-        LinearLayout btns = Ui.row(ctx);
-        TextView exp = smallButton("导出数据", true, new Runnable() {
-            @Override
-            public void run() {
-                ExportPage.open(host);
-            }
-        });
-        TextView clr = smallButton("清空数据", false, new Runnable() {
-            @Override
-            public void run() {
-                confirmClear();
-            }
-        });
-        LinearLayout.LayoutParams e1 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        e1.rightMargin = Ui.dp(8);
-        btns.addView(exp, e1);
-        btns.addView(clr);
-        LinearLayout.LayoutParams bpl = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bpl.topMargin = Ui.dp(8);
-        dc.addView(btns, bpl);
-        TextView expHint = Ui.tv(ctx, "「导出数据」里能看到报告包含哪些内容，导出 HTML / CSV / JSON 三种格式，"
-                + "还能直接打开上一次导出的报告（应用内查看，不用去下载目录翻），"
-                + "导出文件统一在「下载/电量检测导出/」。", 11.5f, Ui.REG, C.text3);
-        expHint.setLineSpacing(Ui.dpf(3), 1f);
-        LinearLayout.LayoutParams ehlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ehlp.topMargin = Ui.dp(7);
-        dc.addView(expHint, ehlp);
-
-        LinearLayout btns2 = Ui.row(ctx);
-        TextView bak = smallButton("备份数据", false, new Runnable() {
-            @Override
-            public void run() {
-                host.backupData();
-            }
-        });
-        TextView res = smallButton("恢复数据", false, new Runnable() {
-            @Override
-            public void run() {
-                confirmRestore();
-            }
-        });
-        LinearLayout.LayoutParams e2 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        e2.rightMargin = Ui.dp(8);
-        btns2.addView(bak, e2);
-        btns2.addView(res);
-        LinearLayout.LayoutParams bpl2 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bpl2.topMargin = Ui.dp(12);
-        dc.addView(btns2, bpl2);
-
-        LinearLayout btns3 = Ui.row(ctx);
-        TextView cchg = smallButton("清空充电记录", false, new Runnable() {
-            @Override
-            public void run() {
-                confirmClearCharges();
-            }
-        });
-        btns3.addView(cchg);
-        LinearLayout.LayoutParams bpl3 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bpl3.topMargin = Ui.dp(8);
-        dc.addView(btns3, bpl3);
-
-        TextView bakHint = Ui.tv(ctx, "备份把日/小时汇总、应用排行、组件占比与充电记录写成一份 JSON，"
-                + "同样存在「下载/电量检测导出/」；恢复会先清空现有聚合数据再整份导入，"
-                + "适合换机或清数据前留底（逐秒原始采样不备份）。"
-                + "「清空充电记录」只删充电历史，采样与应用排行不受影响",
-                11.5f, Ui.REG, C.text3);
-        bakHint.setLineSpacing(Ui.dpf(3), 1f);
-        LinearLayout.LayoutParams bhlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bhlp.topMargin = Ui.dp(7);
-        dc.addView(bakHint, bhlp);
-        add(dc, 0);
-
-        // ---------------- 口径说明（1.2 起术语集中到白话页，这里只留入口）
-        section("统计口径", "大白话版");
-        GlassCard gdc = card(24, 4);
-        LinearLayout gdr = Ui.row(ctx);
-        gdr.setPadding(Ui.dp(12), Ui.dp(12), Ui.dp(12), Ui.dp(12));
-        LinearLayout gdcol = Ui.column(ctx);
-        gdcol.addView(Ui.tv(ctx, "数据是怎么来的", 13.5f, Ui.SEMI, C.text));
-        gdcol.addView(Ui.tv(ctx, "双引擎、多核验证、容量、健康度、循环次数，全部用大白话讲一遍",
-                11, Ui.REG, C.text3));
-        gdr.addView(gdcol, Ui.lpw(1));
-        gdr.addView(Ui.tv(ctx, "›", 15, Ui.SEMI, C.accent));
-        gdr.setOnClickListener(new View.OnClickListener() {
+        // ---------------- 电量提醒（1.3.5：整组改成二级页面）
+        LinearLayout alertRow = entry("警", C.orange, "电量提醒",
+                "低电量与充满时各提醒一次，可以调阈值、单独关掉", alertSummary());
+        alertVal = lastEntryVal;
+        alertRow.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                DataGuide.open(host);
+                alertSheet();
             }
         });
-        gdc.addView(gdr);
-        add(gdc, 8);
 
-        // ---------------- 关于
-        section("关于", null);
-        GlassCard ac = card(24, 16);
-
-        LinearLayout gr = Ui.row(ctx);
-        gr.setPadding(0, Ui.dp(2), 0, Ui.dp(12));
-        GitHubIcon gi = new GitHubIcon(ctx);
-        gr.addView(gi, new LinearLayout.LayoutParams(Ui.dp(44), Ui.dp(44)));
-        LinearLayout gc = Ui.column(ctx);
-        gc.setPadding(Ui.dp(12), 0, 0, 0);
-        gc.addView(Ui.tv(ctx, "GitHub 仓库", 14, Ui.SEMI, C.text));
-        TextView gs = Ui.tv(ctx, "H-9W/batteryscope · 源码 · 版本记录", 11.5f, Ui.REG, C.text3);
-        LinearLayout.LayoutParams gslp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        gslp.topMargin = Ui.dp(2);
-        gc.addView(gs, gslp);
-        gr.addView(gc, Ui.lpw(1));
-        gr.addView(smallButton("打开", false, new Runnable() {
-            @Override
-            public void run() {
-                host.openGitHub();
-            }
-        }));
-        gr.setOnClickListener(new View.OnClickListener() {
+        // ---------------- 数据与导出（1.3.5：整组改成二级页面）
+        LinearLayout dataRow = entry("数", C.accent, "数据与导出",
+                "导出 HTML / CSV / JSON、备份恢复、清空数据，全在下一页", dataSummary());
+        dataVal = lastEntryVal;
+        dataRow.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                host.openGitHub();
+                dataSheet();
             }
         });
-        ac.addView(gr);
-        ac.addView(divider());
 
-        ac.addView(infoRow("应用", Ui.value(ctx, "电量检测系统 " + com.batteryscope.app.Version.NAME, 13)));
-        ac.addView(infoRow("版本", Ui.value(ctx, com.batteryscope.app.Version.TAG
-                + "（versionCode " + com.batteryscope.app.Version.CODE + "）", 13)));
-        ac.addView(infoRow("包名", Ui.value(ctx, "com.batteryscope.app", 13)));
-        ac.addView(infoRow("通道", Ui.value(ctx, Shell.mode() == Shell.Mode.ROOT ? "Root"
-                : (Shell.mode() == Shell.Mode.SHIZUKU ? "Shizuku" : "常规模式"), 13)));
-        add(ac, 0);
-
-        // ---------------- 在线更新（1.3.1，1.3.2 加了「上次检查」与「恢复跳过」）
-        section("在线更新", "GitHub Releases");
-        GlassCard uc = card(24, 16);
-        long lastAt = Prefs.updateLastCheck();
-        String lastText = lastAt <= 0 ? "还没检查过 · 点这一行取最新正式版" : "上次检查：" + ago(lastAt);
-        LinearLayout urow = SettingRow.of(ctx, "升", C.accent, "检查更新",
-                "有新版本就在应用内下载并安装，不跳浏览器 · " + lastText,
-                SettingRow.value(ctx, com.batteryscope.app.Version.TAG));
-        urow.addView(SettingRow.arrow(ctx));
-        urow.setOnClickListener(new View.OnClickListener() {
+        // ---------------- 关于与更新（1.3.5：整组改成二级页面）
+        LinearLayout aboutRow = entry("关", C.accentAlt, "关于与更新",
+                "版本说明、在线更新、GitHub、统计口径，全在下一页", aboutSummary());
+        aboutVal = lastEntryVal;
+        aboutRow.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                host.checkUpdate(true);
+                aboutSheet();
             }
         });
-        uc.addView(urow);
-        uc.addView(divider());
 
-        Switch uauto = new Switch(ctx);
-        uauto.setChecked(Prefs.updateAuto());
-        uauto.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
-            @Override
-            public void onCheckedChanged(CompoundButton b, boolean v) {
-                Prefs.updateAuto(v);
-                host.toast(v ? "启动时会自动检查新版本（6 小时最多一次）" : "已关闭自动检查，仍可手动点「检查更新」");
-            }
-        });
-        uc.addView(SettingRow.of(ctx, "自", C.accentAlt, "启动时自动检查",
-                "只在发现新版本时弹页；已跳过的版本不再打扰", uauto));
-
-        final String skip = Prefs.updateSkip();
-        if (skip.length() > 0) {
-            uc.addView(divider());
-            LinearLayout srow = SettingRow.of(ctx, "跳", C.text3, "恢复已跳过的版本",
-                    skip + " 已被跳过，不会再自动提醒；点这里恢复", SettingRow.arrow(ctx));
-            srow.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    Prefs.updateSkip("");
-                    host.toast("已恢复 " + skip + " 的更新提醒，下次检查会正常弹出");
-                    // 就地反馈：这一行变成只读提示，避免连着点第二次
-                    v.setAlpha(0.5f);
-                    v.setOnClickListener(null);
-                    v.setClickable(false);
-                }
-            });
-            uc.addView(srow);
-        }
-        add(uc, 0);
-
-        // ---------------- 版本更新（只展示当前版本）
-        section("版本更新", null);
-        GlassCard hc = card(24, 16);
-        LinearLayout vh = Ui.row(ctx);
-        TextView vtag = Ui.tv(ctx, com.batteryscope.app.Version.TAG, 15, Ui.SEMI, C.text);
-        vh.addView(vtag);
-        vh.addView(new View(ctx), Ui.lpw(1));
-        TextView vnow = Ui.tv(ctx, "当前版本", 11.5f, Ui.SEMI, C.accent);
-        vnow.setPadding(Ui.dp(9), Ui.dp(4), Ui.dp(9), Ui.dp(4));
-        vnow.setBackground(Shapes.round(C.withAlpha(C.accent, C.dark ? 0.22f : 0.10f), 11));
-        vh.addView(vnow);
-        hc.addView(vh);
-
-        StringBuilder vlog = new StringBuilder();
-        for (int i = 0; i < com.batteryscope.app.Version.CHANGES.length; i++) {
-            if (i > 0) vlog.append('\n');
-            vlog.append("· ").append(com.batteryscope.app.Version.CHANGES[i]);
-        }
-        TextView vbody = Ui.tv(ctx, vlog.toString(), 12, Ui.REG, C.text2);
-        vbody.setLineSpacing(Ui.dpf(5), 1f);
-        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        vlp.topMargin = Ui.dp(8);
-        hc.addView(vbody, vlp);
-        add(hc, 0);
+        // 页脚一行小字，替代原来「关于」卡片里零散的多行信息
+        TextView foot = Ui.tv(ctx, "读数只在本机 SQLite 里 · 网络只用于从 GitHub 取版本信息",
+                10.5f, Ui.REG, C.text3);
+        foot.setGravity(Gravity.CENTER);
+        add(foot, 10);
 
         rebuildActivation();
         rebuildEngine();
@@ -476,12 +282,7 @@ public class SettingsPage extends Page {
         pr.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                int next = (Prefs.primaryEngine() + 1) % 3;
-                Prefs.primaryEngine(next);
-                val.setText(primaryLabel(next));
-                EngineHub.reset();
-                host.refreshDashboard();
-                host.toast("主显示引擎：" + primaryLabel(next));
+                enginePickSheet();
             }
         });
         engineBox.addView(pr);
@@ -503,12 +304,36 @@ public class SettingsPage extends Page {
         engineBox.addView(divider());
 
         TextView note = Ui.tv(ctx, "第三方引擎不调用 Root / Shizuku，只读系统电荷计数器，"
-                + "因此在常规模式下也能参与验证；它需要 45 秒以上窗口才出数，刚打开应用会显示「等待电荷窗口」。",
+                + "因此在常规模式下也能参与验证；后台也在每 4 秒喂一帧，窗口 45–90 秒自己铺满。"
+                + "满电静置时电荷计数器不动，这时会明确给「0 mW · 电荷净流量 0」，"
+                + "而不是一直空着等。",
                 11, Ui.REG, C.text3);
         note.setLineSpacing(Ui.dpf(3), 1f);
         engineBox.addView(note);
 
         refreshEngineHero();
+        startHeroTicker();
+        if (sumEngine != null) {
+            sumEngine.setText(Prefs.dualEngine()
+                    ? "双引擎 · " + primaryLabel(Prefs.primaryEngine()) : "仅自研");
+        }
+    }
+
+    /**
+     * 引擎卡 3 秒自刷一次：第三方窗口是在后台一直往前走的，页面停着不重建也应该能看到
+     * 「窗口 30/45s」变成「0 mW · 电荷净流量 0 · 95s 窗」，而不是定格在打开那一帧。
+     */
+    private void startHeroTicker() {
+        if (heroTick != null) removeCallbacks(heroTick);
+        heroTick = new Runnable() {
+            @Override
+            public void run() {
+                if (!isAttachedToWindow() || getWindowVisibility() != VISIBLE) return;
+                refreshEngineHero();
+                postDelayed(this, 3000L);
+            }
+        };
+        postDelayed(heroTick, 3000L);
     }
 
     private void refreshEngineHero() {
@@ -555,8 +380,8 @@ public class SettingsPage extends Page {
         Meter b = d == null ? null : d.third;
         engineSelf.setText(a != null && a.valid() ? Fmt.power(a.watt()) : "--");
         engineThird.setText(!Prefs.dualEngine() ? "已关闭"
-                : (b != null && b.valid() ? Fmt.power(b.watt()) : "--"));
-        engineSelfTag.setText(a != null && a.method.length() > 0 ? a.method : "瞬时电流 × 端电压");
+                : (b != null && b.valid() ? Fmt.power(b.watt())
+                : (b != null && b.zeroValid ? "0 mW" : "--")));        engineSelfTag.setText(a != null && a.method.length() > 0 ? a.method : "瞬时电流 × 端电压");
         engineThirdTag.setText(b != null && b.method.length() > 0 ? b.method : "电荷净流量积分");
         if (d == null) {
             engineScore.setText("一致性 --");
@@ -570,7 +395,10 @@ public class SettingsPage extends Page {
             engineScore.setText("单源 · 未交叉验证");
             engineScore.setTextColor(C.orange);
         }
-        engineNote.setText(d == null ? "两套独立实现同时在测，差值就是可信度" : d.detail);
+        // 第三方还没出数时，把「差多少」说清楚：等窗口铺满，还是在等电荷走一格
+        engineNote.setText(d == null ? "两套独立实现同时在测，差值就是可信度"
+                : (d.third != null && !d.third.valid() && d.third.note.length() > 0
+                ? d.third.note : d.detail));
     }
 
     private static String primaryLabel(int v) {
@@ -594,7 +422,8 @@ public class SettingsPage extends Page {
                 c.addView(s.infoRow("自研引擎", d != null && d.self != null && d.self.valid()
                         ? Fmt.power(d.self.watt()) : "--"));
                 c.addView(s.infoRow("第三方引擎", d != null && d.third != null && d.third.valid()
-                        ? Fmt.power(d.third.watt()) : "--"));
+                        ? Fmt.power(d.third.watt())
+                        : (d != null && d.third != null && d.third.zeroValid ? "0 mW（净流量 0）" : "--")));
                 c.addView(s.infoRow("功率差", d != null && d.powerDeltaPct >= 0
                         ? "Δ" + d.powerDeltaPct + "%" : "--"));
                 c.addView(s.infoRow("当前主显示", primaryLabel(Prefs.primaryEngine())));
@@ -612,17 +441,578 @@ public class SettingsPage extends Page {
         }));
     }
 
-    private int intervalIndex() {
-        int v = Prefs.interval();
+    // ------------------------------------------------------------ 1.3.5 二级页
+
+    /** 1.3.5：整组收成一行的入口卡；几何尺寸与折叠分组标题行完全一致，避免一行高一行矮 */
+    private LinearLayout entry(String glyph, int color, String title, String sub, String summary) {
+        GlassCard c = card(24, 13);
+        LinearLayout head = Ui.row(ctx);
+        head.setPadding(0, 0, 0, 0);
+        LinearLayout iconBox = Ui.row(ctx);
+        iconBox.setGravity(Gravity.CENTER);
+        iconBox.setBackground(Shapes.round(C.withAlpha(color, C.dark ? 0.22f : 0.12f), 10));
+        int g = Glyph.from(glyph);
+        if (g >= 0) {
+            iconBox.addView(new Glyph(ctx, g, color),
+                    new LinearLayout.LayoutParams(Ui.dp(19), Ui.dp(19)));
+        } else {
+            TextView icon = Ui.tv(ctx, glyph, 13, Ui.SEMI, color);
+            icon.setGravity(Gravity.CENTER);
+            icon.setIncludeFontPadding(false);
+            iconBox.addView(icon);
+        }
+        head.addView(iconBox, new LinearLayout.LayoutParams(Ui.dp(30), Ui.dp(30)));
+
+        LinearLayout mid = Ui.column(ctx);
+        mid.setPadding(Ui.dp(11), 0, Ui.dp(8), 0);
+        mid.addView(Ui.tv(ctx, title, 14, Ui.SEMI, C.text));
+        head.addView(mid, Ui.lpw(1f));
+
+        TextView val = Ui.tv(ctx, summary, 11, Ui.REG, C.text3);
+        val.setGravity(Gravity.END);
+        head.addView(val);
+        TextView chev = Ui.tv(ctx, "›", 15, Ui.SEMI, C.text3);
+        chev.setPadding(Ui.dp(10), 0, 0, 0);
+        head.addView(chev);
+        c.addView(head);
+        add(c, 0);
+        lastEntryVal = val;
+        return head;
+    }
+
+    /** 一行按钮：等宽等高，中间 8dp 间距 */
+    private LinearLayout btnRow(TextView... btns) {
+        LinearLayout r = Ui.row(ctx);
+        for (int i = 0; i < btns.length; i++) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = Ui.dp(8);
+            r.addView(btns[i], lp);
+        }
+        return r;
+    }
+
+    private void refreshEntries() {
+        if (alertVal != null) alertVal.setText(alertSummary());
+        if (dataVal != null) dataVal.setText(dataSummary());
+        if (aboutVal != null) aboutVal.setText(aboutSummary());
+    }
+
+    /** 主显示引擎：从「点一下循环切」改成二级页三选一 */
+    private void enginePickSheet() {
+        host.openSheet(new Sheet(host, "主显示引擎", "首页那个大字取哪一路").body(new Sheet.Body() {
+            @Override
+            public void build(Sheet s) {
+                int cur = Prefs.primaryEngine();
+                GlassCard c = s.card(26, 14);
+                c.addView(pickRow(s, C.accent, "自动（按评分）",
+                        "两路一致就取均值；不一致时采纳当前更可信的一路", cur == 0, 0));
+                c.addView(s.divider());
+                c.addView(pickRow(s, C.green, "自研优先",
+                        "只看瞬时电流 × 端电压。反应最快，坏帧时可能跳一下", cur == 1, 1));
+                c.addView(s.divider());
+                c.addView(pickRow(s, C.accentAlt, "第三方优先",
+                        "只看电荷净流量积分。稳，但刚插拔电源的 45 秒内会显示等待", cur == 2, 2));
+                s.add(c, 2);
+
+                TextView note = s.text("这一项只决定「首页、通知栏、小组件显示哪个数」，"
+                        + "四路通道与双引擎交叉验证仍在后台照常进行，排行与损耗统计不受影响。"
+                        + "拿不准就保持「自动」—— 它会一直挑评分高的那一路。", 12, C.text2);
+                s.add(note, 10);
+
+                s.primaryAction("完成", new Runnable() {
+                    @Override
+                    public void run() {
+                        s.close();
+                    }
+                });
+            }
+        }));
+    }
+
+    /** 二级页里的单选行 */
+    private LinearLayout pickRow(final Sheet s, int color, String name, String desc,
+                                 boolean active, final int value) {
+        LinearLayout r = Ui.row(ctx);
+        r.setPadding(0, Ui.dp(11), 0, Ui.dp(11));
+        View dot = new View(ctx);
+        dot.setBackground(Shapes.round(active ? color : C.withAlpha(C.text3, 0.25f),
+                active ? 7 : 5));
+        r.addView(dot, new LinearLayout.LayoutParams(Ui.dp(active ? 14 : 10),
+                Ui.dp(active ? 14 : 10)));
+        LinearLayout mid = Ui.column(ctx);
+        mid.setPadding(Ui.dp(11), 0, 0, 0);
+        mid.addView(Ui.tv(ctx, name, 13.5f, active ? Ui.SEMI : Ui.REG,
+                active ? C.text : C.text2));
+        TextView d = Ui.tv(ctx, desc, 11, Ui.REG, C.text3);
+        d.setLineSpacing(Ui.dpf(2), 1f);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlp.topMargin = Ui.dp(3);
+        mid.addView(d, dlp);
+        r.addView(mid, Ui.lpw(1));
+        if (active) {
+            TextView now = Ui.tv(ctx, "当前", 10.5f, Ui.SEMI, color);
+            now.setPadding(Ui.dp(8), Ui.dp(3), Ui.dp(8), Ui.dp(3));
+            now.setBackground(Shapes.round(C.withAlpha(color, C.dark ? 0.22f : 0.10f), 10));
+            r.addView(now);
+        }
+        r.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (Prefs.primaryEngine() == value) {
+                    s.close();
+                    return;
+                }
+                Prefs.primaryEngine(value);
+                EngineHub.reset();
+                host.refreshDashboard();
+                refreshEngineHero();
+                rebuildEngine();
+                host.toast("主显示引擎：" + primaryLabel(value));
+                s.close();
+            }
+        });
+        return r;
+    }
+
+    /** 电量提醒二级页 */
+    private void alertSheet() {
+        host.openSheet(new Sheet(host, "电量提醒", "只发通知，不弹窗、不响铃").body(new Sheet.Body() {
+            @Override
+            public void build(Sheet s) {
+                GlassCard c = s.card(26, 14);
+                final LinearLayout body = Ui.column(ctx);
+                Switch on = new Switch(ctx);
+                on.setChecked(Prefs.alertOn());
+                on.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean v) {
+                        Prefs.alertOn(v);
+                        body.setAlpha(v ? 1f : 0.5f);
+                        refreshEntries();
+                        host.toast(v ? "已开启：低电量与充到 90% 时各提醒一次"
+                                : "已关闭，之后不再发这类通知");
+                    }
+                });
+                c.addView(SettingRow.of(ctx, "警", C.orange, "电量提醒",
+                        "掉到阈值或充到 90% 时发一条通知，只提醒、不弹窗", on));
+                c.addView(s.divider());
+
+                body.addView(SettingRow.of(ctx, "低", C.orange, "低电量阈值",
+                        "掉到这条线以下提醒一次，之后每再降 5% 才提醒；插上电即停止", null));
+                Chips low = new Chips(ctx);
+                low.setup(LOW_LABELS, lowIndex(), new Chips.OnPick() {
+                    @Override
+                    public void onPick(int index) {
+                        Prefs.alertLow(LOW_VALUES[index]);
+                        refreshEntries();
+                        host.toast("电量低于 " + LOW_VALUES[index] + "% 时提醒，之后每再降 5% 再说一次");
+                    }
+                });
+                LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(38));
+                llp.topMargin = Ui.dp(2);
+                body.addView(low, llp);
+                body.addView(s.divider());
+
+                Switch full = new Switch(ctx);
+                full.setChecked(Prefs.alertFull());
+                full.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean v) {
+                        Prefs.alertFull(v);
+                        host.toast(v ? "充到 90% 时会提醒「可以拔了」"
+                                : "不再提醒充满，充电到 100% 也不会响");
+                    }
+                });
+                body.addView(SettingRow.of(ctx, "满", C.green, "充满提醒",
+                        "到 90% 提醒一次可以拔了，别一直挂着涓流", full));
+                body.setAlpha(Prefs.alertOn() ? 1f : 0.5f);
+                c.addView(body);
+                s.add(c, 2);
+
+                TextView note = s.text("关闭总开关只会停掉通知；采样、损耗统计照常进行。"
+                        + "通知走独立的「提醒」渠道，不跟常驻的监控通知挤在一起，"
+                        + "在系统设置里可以单独关掉它而不影响常驻通知。", 12, C.text2);
+                s.add(note, 10);
+
+                s.pairActions("看数据怎么来的", new Runnable() {
+                    @Override
+                    public void run() {
+                        s.close();
+                        DataGuide.open(host);
+                    }
+                }, "完成", new Runnable() {
+                    @Override
+                    public void run() {
+                        s.close();
+                    }
+                });
+            }
+        }));
+    }
+
+    /** 数据与导出二级页 */
+    private void dataSheet() {
+        host.openSheet(new Sheet(host, "数据与导出", "都写在本机 · 导出目录固定").body(new Sheet.Body() {
+            @Override
+            public void build(Sheet s) {
+                GlassCard info = s.card(26, 14);
+                dataBox = Ui.column(ctx);
+                info.addView(dataBox);
+                s.add(info, 2);
+                rebuildData();
+
+                s.section("导出", "下载/电量检测导出/");
+                GlassCard exp = s.card(26, 14);
+                exp.addView(Ui.tv(ctx, "三份报告，一个目录", 13.5f, Ui.SEMI, C.text));
+                TextView et = s.text("HTML 是一份能直接打开看的图文报告；CSV 给表格软件；"
+                        + "JSON 给脚本或别的工具。导完可以在应用内直接打开上一次的报告，"
+                        + "不用去文件管理器里翻。", 11.5f, C.text2);
+                LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                elp.topMargin = Ui.dp(6);
+                exp.addView(et, elp);
+                TextView open = smallButton("打开导出页", true, new Runnable() {
+                    @Override
+                    public void run() {
+                        s.close();
+                        ExportPage.open(host);
+                    }
+                });
+                LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                olp.topMargin = Ui.dp(9);
+                exp.addView(open, olp);
+                s.add(exp, 8);
+
+                s.section("备份与恢复", "换机、清数据前留底");
+                GlassCard bak = s.card(26, 14);
+                TextView bt = s.text("备份把日/小时汇总、应用排行、组件占比与充电记录写成一份 JSON；"
+                        + "恢复会先清空现有聚合数据再整份导入。逐秒原始采样不进入备份 —— "
+                        + "两天 1 秒采样就是十几万行，信息其实已经在日汇总里了。", 11.5f, C.text2);
+                bak.addView(bt);
+                LinearLayout bb = Ui.row(ctx);
+                TextView b1 = smallButton("备份数据", false, new Runnable() {
+                    @Override
+                    public void run() {
+                        s.close();
+                        host.backupData();
+                    }
+                });
+                TextView b2 = smallButton("恢复数据", false, new Runnable() {
+                    @Override
+                    public void run() {
+                        s.close();
+                        confirmRestore();
+                    }
+                });
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                blp.topMargin = Ui.dp(10);
+                bak.addView(btnRow(b1, b2), blp);
+                s.add(bak, 8);
+
+                s.section("清理", "只删你要删的那一部分");
+                GlassCard clr = s.card(26, 14);
+                TextView c1 = smallButton("清空充电记录", false, new Runnable() {
+                    @Override
+                    public void run() {
+                        s.close();
+                        confirmClearCharges();
+                    }
+                });
+                TextView c2 = smallButton("清空全部统计", false, new Runnable() {
+                    @Override
+                    public void run() {
+                        s.close();
+                        confirmClear();
+                    }
+                });
+                clr.addView(btnRow(c1, c2));
+                TextView ct = s.text("「清空充电记录」只删充放电历史，逐秒采样、日汇总、应用排行都保留；"
+                        + "「清空全部统计」才会把采样与汇总一起清掉，且不可恢复。",
+                        11.5f, C.text3);
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                clp.topMargin = Ui.dp(8);
+                clr.addView(ct, clp);
+                s.add(clr, 8);
+
+                s.pairActions("数据是怎么来的", new Runnable() {
+                    @Override
+                    public void run() {
+                        s.close();
+                        DataGuide.open(host);
+                    }
+                }, "完成", new Runnable() {
+                    @Override
+                    public void run() {
+                        s.close();
+                    }
+                });
+            }
+        }));
+    }
+
+    /** 关于与更新二级页 */
+    private void aboutSheet() {
+        host.openSheet(new Sheet(host, "关于与更新", Version.TAG + " · 单机 · 不联网存储").body(new Sheet.Body() {
+            @Override
+            public void build(Sheet s) {
+                GlassCard top = s.card(26, 14);
+                LinearLayout head = Ui.row(ctx);
+                head.addView(Ui.tv(ctx, "电量检测系统", 15, Ui.SEMI, C.text));
+                head.addView(new View(ctx), Ui.lpw(1));
+                head.addView(s.pill("v" + Version.NAME, C.accent));
+                top.addView(head);
+                top.addView(s.infoRow("版本", Version.TAG + " · versionCode " + Version.CODE));
+                top.addView(s.infoRow("包名", "com.batteryscope.app"));
+                top.addView(s.infoRow("数据通道", Shell.mode() == Shell.Mode.ROOT ? "Root"
+                        : (Shell.mode() == Shell.Mode.SHIZUKU ? "Shizuku" : "常规模式")));
+                top.addView(s.infoRow("系统要求", "Android 8.0 及以上"));
+                s.add(top, 2);
+
+                s.section("本版更新", "只列这一版");
+                GlassCard log = s.card(26, 14);
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < Version.CHANGES.length; i++) {
+                    if (i > 0) sb.append('\n');
+                    sb.append("· ").append(Version.CHANGES[i]);
+                }
+                TextView body = s.text(sb.toString(), 12, C.text2);
+                body.setLineSpacing(Ui.dpf(5), 1f);
+                log.addView(body);
+                s.add(log, 8);
+
+                s.section("在线更新", "从 GitHub 取正式版");
+                GlassCard upd = s.card(26, 14);
+                long at = Prefs.updateLastCheck();
+                LinearLayout check = SettingRow.of(ctx, "升", C.accent, "检查更新",
+                        at <= 0 ? "还没检查过 · 点这一行取最新正式版" : "上次检查：" + ago(at),
+                        SettingRow.value(ctx, Version.TAG));
+                check.addView(SettingRow.arrow(ctx));
+                check.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        host.checkUpdate(true);
+                    }
+                });
+                upd.addView(check);
+                upd.addView(s.divider());
+
+                Switch auto = new Switch(ctx);
+                auto.setChecked(Prefs.updateAuto());
+                auto.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean v) {
+                        Prefs.updateAuto(v);
+                        host.toast(v ? "启动时会自动检查新版本（6 小时最多一次）"
+                                : "已关闭自动检查，仍可手动点「检查更新」");
+                    }
+                });
+                upd.addView(SettingRow.of(ctx, "自", C.accentAlt, "启动时自动检查",
+                        "只在发现新版本时弹页；已跳过的版本不再打扰", auto));
+
+                final String skip = Prefs.updateSkip();
+                if (skip.length() > 0) {
+                    upd.addView(s.divider());
+                    LinearLayout sr = SettingRow.of(ctx, "跳", C.text3, "恢复已跳过的版本",
+                            skip + " 已跳过，不会再自动提醒；点这里恢复", SettingRow.arrow(ctx));
+                    sr.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            Prefs.updateSkip("");
+                            host.toast("已恢复 " + skip + " 的更新提醒，下次检查会正常弹出");
+                            v.setAlpha(0.5f);
+                            v.setOnClickListener(null);
+                            v.setClickable(false);
+                        }
+                    });
+                    upd.addView(sr);
+                }
+                upd.addView(s.divider());
+                TextView badge = s.text("下载的安装包会先核对签名：只有和已装版本同一个证书才允许覆盖安装，"
+                        + "避免装到第三方改过的包。", 11.5f, C.text3);
+                upd.addView(badge);
+                s.add(upd, 8);
+
+                s.section("源码与口径", "全部读得到");
+                GlassCard gh = s.card(26, 14);
+                LinearLayout grow = Ui.row(ctx);
+                GitHubIcon gi = new GitHubIcon(ctx);
+                grow.addView(gi, new LinearLayout.LayoutParams(Ui.dp(40), Ui.dp(40)));
+                LinearLayout gc = Ui.column(ctx);
+                gc.setPadding(Ui.dp(11), 0, 0, 0);
+                gc.addView(Ui.tv(ctx, "GitHub 仓库", 13.5f, Ui.SEMI, C.text));
+                gc.addView(Ui.tv(ctx, "H-9W/batteryscope · 源码 · 版本记录", 11, Ui.REG, C.text3));
+                grow.addView(gc, Ui.lpw(1));
+                grow.addView(SettingRow.arrow(ctx));
+                grow.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        host.openGitHub();
+                    }
+                });
+                gh.addView(grow);
+                gh.addView(s.divider());
+                LinearLayout guide = SettingRow.of(ctx, "释", C.text3, "数据是怎么来的",
+                        "双引擎、四路通道、容量、健康度、循环次数，全部用大白话讲一遍",
+                        SettingRow.arrow(ctx));
+                guide.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        DataGuide.open(host);
+                    }
+                });
+                gh.addView(guide);
+                s.add(gh, 8);
+
+                TextView foot = s.text("读数只存在本机 SQLite 里；网络只用于从 GitHub 检查版本与下载安装包。"
+                        + "没有任何账号、没有云端同步、不上传使用记录。", 11.5f, C.text3);
+                s.add(foot, 10);
+
+                s.primaryAction("完成", new Runnable() {
+                    @Override
+                    public void run() {
+                        s.close();
+                    }
+                });
+            }
+        }));
+    }
+
+    // ------------------------------------------------------------ 1.3.5 折叠组摘要
+
+    private String engineSummary() {
+        return Prefs.dualEngine()
+                ? "双引擎 · " + primaryLabel(Prefs.primaryEngine()) : "仅自研";
+    }
+
+    private String channelSummary() {
+        return Shell.mode() == Shell.Mode.ROOT ? "Root"
+                : (Shell.mode() == Shell.Mode.SHIZUKU ? "Shizuku" : "常规模式");
+    }
+
+    private String sampleSummary() {
+        int iv = Math.max(0, Math.min(INTERVALS.length - 1, intervalIndex()));
+        return INTERVALS[iv] + " · 5 Hz 波形";
+    }
+
+    private String alertSummary() {
+        return Prefs.alertOn() ? Prefs.alertLow() + "% · 开" : "已关闭";
+    }
+
+    private String dataSummary() {
+        try {
+            return repo.countSamples() + " 条记录";
+        } catch (Throwable t) {
+            return "本地数据";
+        }
+    }
+
+    private String aboutSummary() {
+        long at = Prefs.updateLastCheck();
+        return com.batteryscope.app.Version.TAG + " · " + (at <= 0 ? "未检查" : ago(at));
+    }
+
+    private int intervalIndex() {        int v = Prefs.interval();
         if (v <= 1) return 0;
         if (v <= 5) return 1;
         if (v <= 10) return 2;
         return 3;
     }
 
+    private int lowIndex() {
+        int v = Prefs.alertLow();
+        for (int i = 0; i < LOW_VALUES.length; i++) {
+            if (v <= LOW_VALUES[i]) return i;
+        }
+        return LOW_VALUES.length - 1;
+    }
+
+    /**
+     * 1.3.5：折叠分组。
+     *
+     * <p>1.3.4 之前设置页是「一节一张卡」从上铺到底，十节连着滚三屏还看不完 —— 一半是说明文字，
+     * 一半是三个月才改一次的开关。现在每节压成一行：色块图标 + 标题 + 当前状态摘要 + 展开箭头，
+     * 点标题展开正文；默认只展开「检测引擎 / 采样与外观」两组，其余点开再看。</p>
+     *
+     * <p>调用约定：先 group(...)，再把行 add 到 {@link #groupBody}（同类型的卡片内容容器）。</p>
+     */
+    private void group(String glyph, int color, String title, String summary, boolean open) {
+        GlassCard c = card(24, 13);
+        LinearLayout head = Ui.row(ctx);
+        head.setPadding(0, 0, 0, 0);
+        LinearLayout iconBox = Ui.row(ctx);
+        iconBox.setGravity(Gravity.CENTER);
+        iconBox.setBackground(Shapes.round(C.withAlpha(color, C.dark ? 0.22f : 0.12f), 10));
+        int g = Glyph.from(glyph);
+        if (g >= 0) {
+            iconBox.addView(new Glyph(ctx, g, color),
+                    new LinearLayout.LayoutParams(Ui.dp(19), Ui.dp(19)));
+        } else {
+            TextView icon = Ui.tv(ctx, glyph, 13, Ui.SEMI, color);
+            icon.setGravity(Gravity.CENTER);
+            icon.setIncludeFontPadding(false);
+            iconBox.addView(icon);
+        }
+        head.addView(iconBox, new LinearLayout.LayoutParams(Ui.dp(30), Ui.dp(30)));
+
+        LinearLayout mid = Ui.column(ctx);
+        mid.setPadding(Ui.dp(11), 0, Ui.dp(8), 0);
+        mid.addView(Ui.tv(ctx, title, 14, Ui.SEMI, C.text));
+        head.addView(mid, Ui.lpw(1f));
+
+        TextView sum = Ui.tv(ctx, summary == null ? "" : summary, 11, Ui.REG, C.text3);
+        sum.setGravity(Gravity.END);
+        head.addView(sum);
+        TextView chev = Ui.tv(ctx, "›", 15, Ui.SEMI, C.text3);
+        chev.setPadding(Ui.dp(10), 0, 0, 0);
+        chev.setRotation(open ? 90f : 0f);
+        head.addView(chev);
+        c.addView(head);
+
+        LinearLayout body = Ui.column(ctx);
+        body.setPadding(0, Ui.dp(9), 0, 0);
+        body.setVisibility(open ? View.VISIBLE : View.GONE);
+        c.addView(body);
+
+        final LinearLayout fb = body;
+        head.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                boolean vis = fb.getVisibility() == View.VISIBLE;
+                fb.setVisibility(vis ? View.GONE : View.VISIBLE);
+                chev.animate().rotation(vis ? 0f : 90f).setDuration(180).start();
+            }
+        });
+        add(c, 0);
+        groupBody = body;
+        switch (title) {
+            case "检测引擎":
+                sumEngine = sum;
+                break;
+            case "数据通道":
+                sumChannel = sum;
+                break;
+            case "数据与导出":
+                sumData = sum;
+                break;
+            case "电量提醒":
+                sumAlert = sum;
+                break;
+            case "采样与外观":
+                sumSample = sum;
+                break;
+            default:
+                break;
+        }
+    }
+
     private void rebuildActivation() {
-        if (actBox == null) return;
-        clear(actBox);
+        if (actBox == null) return;        clear(actBox);
         // 1.2.3：常规模式是默认可用状态，不再叫「未激活」——不 Root、不 Shizuku 也能正常统计
         actBox.addView(modeRow("常规模式", "不 Root、不装 Shizuku，用系统电池服务 + 电荷计数器推算；实时功率、损耗、充电记录、导出都可用",
                 Shell.mode() == Shell.Mode.NONE, "说明", new Runnable() {
@@ -697,6 +1087,10 @@ public class SettingsPage extends Page {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         vlp.topMargin = Ui.dp(6);
         actBox.addView(vendor, vlp);
+        if (sumChannel != null) {
+            sumChannel.setText(Shell.mode() == Shell.Mode.ROOT ? "Root"
+                    : (Shell.mode() == Shell.Mode.SHIZUKU ? "Shizuku" : "常规模式"));
+        }
     }
 
     /** 是否已在电池优化白名单里（免 Root 时这项决定采样能不能长期跑） */
@@ -750,7 +1144,14 @@ public class SettingsPage extends Page {
         t.setTextSize(11.5f);
         t.setTypeface(Ui.SEMI);
         t.setGravity(Gravity.CENTER);
-        t.setPadding(Ui.dp(12), Ui.dp(7), Ui.dp(12), Ui.dp(7));
+        t.setSingleLine(true);
+        // 1.3.5：同一行里的按钮必须一样高、一样宽、字完整
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            t.setAutoSizeTextTypeUniformWithConfiguration(8, 12, 1,
+                    android.util.TypedValue.COMPLEX_UNIT_SP);
+        }
+        t.setMinHeight(Ui.dp(34));
+        t.setPadding(Ui.dp(10), Ui.dp(6), Ui.dp(10), Ui.dp(6));
         if (primary) {
             t.setTextColor(0xFFFFFFFF);
             t.setBackground(Shapes.gradient(C.accent, C.accentAlt, 16,
@@ -773,6 +1174,8 @@ public class SettingsPage extends Page {
         if (dataBox == null) return;
         clear(dataBox);
         long n = repo.countSamples();
+        if (sumData != null) sumData.setText(n + " 条记录");
+        if (dataVal != null) dataVal.setText(n + " 条记录");
         dataBox.addView(infoRow("采样记录", Ui.value(ctx, n + " 条", 13)));
         dataBox.addView(infoRow("归因记录",
                 Ui.value(ctx, repo.appTotal(30) > 0 ? "已采集" : "暂无", 13)));

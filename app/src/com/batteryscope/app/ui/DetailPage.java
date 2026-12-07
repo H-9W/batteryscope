@@ -29,9 +29,8 @@ import java.util.Locale;
 public class DetailPage extends Page {
 
     private static final String[] METRICS = {"功率", "电流", "电压"};
-    private LiveChart chart;
+    private LiveChart chartP, chartI, chartV;
     private TextView tvNow, tvMax, tvAvg;
-    private Chips metricChips;
     private int metric = 0;
     private boolean liveOn = false;
     private final float[] statBuf = new float[LiveStream.CAP];
@@ -60,39 +59,34 @@ public class DetailPage extends Page {
     public void build() {
         header("电池详情", "实时曲线 · 电池健康 · 长期损耗");
 
-        // ---------------- 实时曲线
+        // ---------------- 实时曲线（1.3.5：三条线分开画，各自刻度，不再叠在一张图里切来切去）
         GlassCard live = card(28, 18);
         LinearLayout head = Ui.row(ctx);
         head.addView(Ui.tv(ctx, "实时趋势", 15, Ui.SEMI, C.text));
-        View sp = new View(ctx);
-        head.addView(sp, Ui.lpw(1));
-        metricChips = new Chips(ctx);
-        metricChips.height(34);
-        metricChips.setup(METRICS, 0, new Chips.OnPick() {
-            @Override
-            public void onPick(int index) {
-                metric = index;
-                chart.setMetric(index);
-                refreshStats();
-            }
-        });
-        head.addView(metricChips, new LinearLayout.LayoutParams(Ui.dp(178),
-                ViewGroup.LayoutParams.WRAP_CONTENT));
+        head.addView(new View(ctx), Ui.lpw(1));
+        head.addView(Ui.tv(ctx, "三条曲线 · 各自刻度", 10.5f, Ui.REG, C.text3));
         live.addView(head);
 
-        chart = new LiveChart(ctx);
-        chart.setMetric(0);
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(132));
-        clp.topMargin = Ui.dp(10);
-        live.addView(chart, clp);
+        chartP = new LiveChart(ctx);
+        chartP.setMetric(0);
+        LinearLayout.LayoutParams p1 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(108));
+        p1.topMargin = Ui.dp(8);
+        live.addView(chartP, p1);
 
-        LinearLayout stats = Ui.row(ctx);
-        stats.setPadding(0, Ui.dp(6), 0, 0);
-        tvNow = statCell(stats, "当前");
-        tvMax = statCell(stats, "峰值");
-        tvAvg = statCell(stats, "平均");
-        live.addView(stats);
+        chartI = new LiveChart(ctx);
+        chartI.setMetric(1);
+        LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(96));
+        p2.topMargin = Ui.dp(14);
+        live.addView(chartI, p2);
+
+        chartV = new LiveChart(ctx);
+        chartV.setMetric(2);
+        LinearLayout.LayoutParams p3 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(84));
+        p3.topMargin = Ui.dp(14);
+        live.addView(chartV, p3);
         add(live, 0);
 
         // ---------------- 电池参数（1.3：整块换成 BatteryInfoCard 新架构）
@@ -183,11 +177,16 @@ public class DetailPage extends Page {
 
     private TextView statCell(LinearLayout box, String label) {
         LinearLayout c = Ui.column(ctx);
+        c.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        // 1.3.5：三格读数原来贴着左边缘起排，看着像整行往左飘；现在每格内部居中
         TextView v = Ui.tv(ctx, "--", 15, Ui.SEMI, C.text);
+        v.setGravity(android.view.Gravity.CENTER);
         TextView l = Ui.tv(ctx, label, 11, Ui.REG, C.text3);
-        c.addView(v);
+        l.setGravity(android.view.Gravity.CENTER);
+        c.addView(v, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = Ui.dp(1);
         c.addView(l, lp);
         box.addView(c, Ui.lpw(1));
@@ -733,6 +732,8 @@ public class DetailPage extends Page {
 
     /** 当前 / 峰值 / 平均都取自实时流缓冲，1Hz 刷新，和曲线同一个数据源 */
     private void refreshStats() {
+        // 1.3.5：三条曲线各自在头部显示当前值，这里不再维护底部三格；旧字段为空时直接跳过
+        if (tvNow == null) return;
         int n = LiveStream.fill(statBuf, statTs, metric);
         if (n < 2) {
             return;
@@ -769,7 +770,8 @@ public class DetailPage extends Page {
     private String fmtMetric(float x) {
         if (metric == 0) return Fmt.power(x / 1000.0);
         if (metric == 1) return Math.round(x) + " mA";
-        return String.format(Locale.US, "%.2f V", x);
+        return String.format(Locale.US, com.batteryscope.app.core.LiveStream.voltEstimated()
+                ? "≈%.2f V" : "%.2f V", x);
     }
 
     private void drawDays() {

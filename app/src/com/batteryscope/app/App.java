@@ -18,7 +18,7 @@ public class App extends Application {
         super.onCreate();
         inst = this;
         Prefs.init(this);
-        C.applyTheme(Prefs.themeMode());
+        C.applyTheme(0);   // 1.3.5：不再提供主题切换，固定浅色
         BatteryReader.startFastSampler(this);
         // 1.3.1：启动空闲时预热 Shizuku（binder 与权限），首帧采样不用再等
         MAIN.postDelayed(new Runnable() {

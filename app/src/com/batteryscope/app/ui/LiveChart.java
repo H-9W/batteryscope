@@ -6,6 +6,7 @@ import android.graphics.DashPathEffect;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.Shader;
 import android.view.View;
 
@@ -14,40 +15,49 @@ import com.batteryscope.app.Ui;
 import com.batteryscope.app.core.LiveStream;
 
 /**
- * 实时波形（1.3 第三次重做）。
+ * 实时波形（1.3.5 推倒重来）。
  *
- * <p>1.0.3 解决的是「数据是不是连续的」，1.3 解决的是「这张图能不能一眼读出来」：</p>
+ * <p>1.3 那版是「仪表盘」思路：左侧三档刻度、底部 −2m/−1m/现在 的裸文字、中间一大片渐变面积、
+ * 再加一条均值虚线。元素都在，但读起来要先在图里找数字，一张 132dp 高的卡被刻度吃掉三分之一。</p>
+ *
+ * <p>1.3.5 换成「示波器读数卡」：</p>
  * <ul>
- *   <li>纵轴给出上限 / 中值 / 0 三个刻度，横轴给出 −2 分 / −1 分 / 现在，不用心算；</li>
- *   <li>曲线用单调三次 Hermite 平滑：拐角圆滑但<b>不会过冲</b>，不会把 300 mW 画成 500 mW；</li>
- *   <li>填充与描边都用渐变，曲线本身有「从左淡到右亮」的方向感；</li>
- *   <li>虚线标出窗口均值，峰谷用小字标在端点旁；</li>
- *   <li>右端是跟着读数呼吸的实心点 —— 数据停了它就停在原地，一眼能看出「还在采」。</li>
+ *   <li><b>顶部读数带</b>：左边一枚指标色圆点 + 指标名 + 窗口均值，右边是当前值（19dp 粗体）。
+ *       看「现在多少」不用再往图里找；</li>
+ *   <li><b>纵向刻度栅格</b>：八等分的极淡竖线 + 三条横线，像示波器的方格纸，替代原来左侧 3 个数字；</li>
+ *   <li><b>去掉面积填充</b>，改成三层发光描边（外晕 8dp → 中层 3dp → 主线 1.8dp 渐变），
+ *       曲线本身就是主体，不被渐变色块抢；</li>
+ *   <li><b>峰值胶囊</b>：窗口内最高点上方挂一枚小胶囊「峰 3.2 W」，坡顶在哪一眼看到；</li>
+ *   <li><b>底部时间胶囊</b>：−2m / −1m / 现在 做成三枚圆角标签，「现在」用指标色；</li>
+ *   <li><b>回看气泡</b>：按住拖动时竖线顶端挂气泡「−1m12s · 3.10 W」，比原来贴在顶部的长句更省地方。</li>
  * </ul>
+ *
+ * <p>绘制口径没变：单调三次 Hermite 平滑（圆角不过冲）、97 分位裁尖峰、通道断流用平台接上。</p>
  */
 public class LiveChart extends View {
 
     private static final long WINDOW_MS = 120_000L;   // 展示最近 2 分钟
     private static final long BRIDGE_MS = 6000L;      // 超过 6 秒视为通道重连，用平台接上
     private static final long HEAD_MS = 1600L;
-    private static final float PAD = 8f;
-    private static final float PAD_B = 15f;           // 底部留给时间刻度
-    private static final float PAD_R = 4f;
+    private static final float PAD_L = 7f;
+    private static final float PAD_R = 8f;
+    private static final float PAD_T = 27f;           // 顶部读数带
+    private static final float PAD_B = 19f;           // 底部时间胶囊
 
     private final float[] vals = new float[LiveStream.CAP];
     private final long[] tss = new long[LiveStream.CAP];
     private final float[] px = new float[LiveStream.CAP];
     private final float[] py = new float[LiveStream.CAP];
+    private final float[] disp = new float[LiveStream.CAP];
     private final float[] sortBuf = new float[LiveStream.CAP];
-    /** 单调三次平滑的切线缓冲（1.3.1 复用，避免每帧分配） */
     private final float[] tanBuf = new float[LiveStream.CAP];
 
     private int metric = 0;                 // 0 功率 1 电流 2 电压
     private int color = C.accent;
     private int count = 0;
-    private int lastIdx = 0;                // 本帧最后一个落在窗口内的样本下标
+    private int lastIdx = 0;
     private long lastDataAt = 0;
-    // 1.3.3：按住图表往回看（手指往右拖 = 看更早），松手 3 秒自动回到实时
+    // 按住图表往回看（手指往右拖 = 看更早），松手 3 秒自动回到实时
     private long panMs = 0;
     private boolean dragging = false;
     private float downX = 0f;
@@ -65,18 +75,19 @@ public class LiveChart extends View {
     private float loS = 0f;
     private long scaleAt = 0;
 
-    private final Paint grid = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint gridDash = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint fieldP = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint fieldSolidP = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glowP = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint midP = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint lineP = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint fillP = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pillP = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint txtP = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint headP = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint dotP = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint haloP = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint txP = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint axisP = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint avgP = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint labelP = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
-    private final Path area = new Path();
-    private Shader fillShader;
+    private final RectF pillRect = new RectF();
     private Shader lineShader;
     private int shaderW = -1, shaderH = -1;
 
@@ -93,24 +104,26 @@ public class LiveChart extends View {
 
     public LiveChart(Context c) {
         super(c);
+        fieldP.setStyle(Paint.Style.STROKE);
+        fieldP.setStrokeWidth(Ui.dpf(0.8f));
+        fieldP.setPathEffect(new DashPathEffect(new float[]{Ui.dpf(3f), Ui.dpf(5f)}, 0));
+        fieldSolidP.setStyle(Paint.Style.STROKE);
+        fieldSolidP.setStrokeWidth(Ui.dpf(0.9f));
+        glowP.setStyle(Paint.Style.STROKE);
+        glowP.setStrokeWidth(Ui.dpf(9f));
+        glowP.setStrokeCap(Paint.Cap.ROUND);
+        glowP.setStrokeJoin(Paint.Join.ROUND);
+        midP.setStyle(Paint.Style.STROKE);
+        midP.setStrokeWidth(Ui.dpf(3.4f));
+        midP.setStrokeCap(Paint.Cap.ROUND);
+        midP.setStrokeJoin(Paint.Join.ROUND);
         lineP.setStyle(Paint.Style.STROKE);
+        lineP.setStrokeWidth(Ui.dpf(1.8f));
         lineP.setStrokeCap(Paint.Cap.ROUND);
         lineP.setStrokeJoin(Paint.Join.ROUND);
-        grid.setStyle(Paint.Style.STROKE);
-        grid.setStrokeWidth(Ui.dpf(0.8f));
-        grid.setColor(C.withAlpha(C.text3, 0.14f));
-        gridDash.setStyle(Paint.Style.STROKE);
-        gridDash.setStrokeWidth(Ui.dpf(0.8f));
-        gridDash.setColor(C.withAlpha(C.text3, 0.10f));
-        gridDash.setPathEffect(new DashPathEffect(new float[]{Ui.dpf(3f), Ui.dpf(4f)}, 0));
-        txP.setTextAlign(Paint.Align.LEFT);
-        txP.setTypeface(Ui.REG);
-        axisP.setTextSize(Ui.dpf(9f));
-        axisP.setTypeface(Ui.REG);
-        axisP.setTextAlign(Paint.Align.RIGHT);
-        avgP.setStyle(Paint.Style.STROKE);
-        avgP.setStrokeWidth(Ui.dpf(1f));
-        avgP.setPathEffect(new DashPathEffect(new float[]{Ui.dpf(4f), Ui.dpf(4f)}, 0));
+        txtP.setTypeface(Ui.REG);
+        headP.setTypeface(Ui.SEMI);
+        labelP.setTypeface(Ui.REG);
     }
 
     public void setMetric(int m) {
@@ -125,7 +138,6 @@ public class LiveChart extends View {
 
     public void setChartColor(int c) {
         color = c;
-        fillShader = null;
         lineShader = null;
         shaderW = -1;
         invalidate();
@@ -166,9 +178,9 @@ public class LiveChart extends View {
         int w = getWidth();
         int h = getHeight();
         if (w <= 0 || h <= 0) return;
-        float padL = Ui.dpf(PAD);
+        float padL = Ui.dpf(PAD_L);
         float padR = Ui.dpf(PAD_R);
-        float padT = Ui.dpf(PAD + 2);
+        float padT = Ui.dpf(PAD_T);
         float padB = Ui.dpf(PAD_B);
         float plotW = w - padL - padR;
         float plotH = h - padT - padB;
@@ -178,7 +190,6 @@ public class LiveChart extends View {
         count = LiveStream.fill(vals, tss, metric);
         if (count > 0) lastDataAt = tss[count - 1];
 
-        // panMs 是「往回看了多久」：0 = 实时；拖动时窗口整体左移，右侧留出空档
         long end = now - panMs;
         long t0 = end - WINDOW_MS;
         int first = 0;
@@ -186,15 +197,16 @@ public class LiveChart extends View {
         int last = count;
         while (last > first && tss[last - 1] > end) last--;
         int n = last - first;
+
+        drawField(c, padL, padR, padT, plotH, w, h);
         if (n < 2) {
-            drawAxes(c, padL, padR, padT, padB, w, h, Float.NaN, Float.NaN);
+            drawHeader(c, w, padL, padR, Float.NaN, Float.NaN, Float.NaN);
             drawHint(c, w, h, count == 0 ? "正在建立实时数据流…" : "等待波形…");
             return;
         }
         lastIdx = last;
         plotWCache = plotW;
 
-        // 自适应上下限：上限被尖峰抬高后缓慢回落；电压保留纹波，不强行从 0 起
         float vmax = 0.0001f;
         float vmin = Float.MAX_VALUE;
         double sum = 0;
@@ -204,8 +216,6 @@ public class LiveChart extends View {
             sum += vals[i];
         }
         float avg = (float) (sum / n);
-        // 1.3：纵轴上限先去掉「坏帧尖峰」，再用 97 分位。一帧 5 W 的坏读会把
-        // 1 W 的真实曲线压成一条贴地线；这种尖峰不该决定整张图的量程。
         float med = avg;
         if (n >= 10) {
             int m = 0;
@@ -220,7 +230,7 @@ public class LiveChart extends View {
             }
         }
         float cap = metric == 0 ? Math.max(med * 4f, med + 3000f)
-                : (metric == 1 ? Math.max(med * 4f, med + 1500f) : med + 500f);
+                : (metric == 1 ? Math.max(med * 4f, med + 1500f) : med + 0.5f);
         if (vmax > cap) vmax = cap;
         if (metric == 2) {
             float range = Math.max(0.02f, vmax - vmin);
@@ -229,6 +239,7 @@ public class LiveChart extends View {
             vmin = mid - range * 0.8f;
         } else {
             vmin = 0f;
+            // LiveStream.fill：功率 mW、电流 mA、电压 V
             vmax = Math.max(metric == 0 ? 250f : 120f, vmax);
             vmax = Math.max(vmax, avg * 1.35f);
         }
@@ -246,47 +257,58 @@ public class LiveChart extends View {
         if (hiS - loS < 0.0001f) hiS = loS + 1f;
 
         float span = (float) (end - t0);
+        // 1.3.5：5 点滑动平均后再画 —— 5Hz 原始电流单帧噪声大，直接连起来是一团毛刺，
+        // 平滑后三条曲线才「分得开」。头部大字仍用最后一条原始值，不瞒着用户。
+        for (int i = first; i < last; i++) {
+            float s = 0f;
+            int k = 0;
+            for (int j = Math.max(first, i - 2); j <= Math.min(last - 1, i + 2); j++) {
+                if (vals[j] > 0f) {
+                    s += vals[j];
+                    k++;
+                }
+            }
+            disp[i] = k > 0 ? s / k : vals[i];
+        }
         for (int i = first; i < last; i++) {
             float x = padL + plotW * ((tss[i] - t0) / span);
             px[i] = x < padL ? padL : x;
-            float f = (Math.min(vals[i], cap * 1.02f) - loS) / (hiS - loS);
+            float f = (Math.min(disp[i], cap * 1.02f) - loS) / (hiS - loS);
             py[i] = padT + plotH * (1f - Ui.clamp(f, 0f, 1.04f));
         }
 
-        drawAxes(c, padL, padR, padT, padB, w, h, hiS, loS);
-
         buildPath(first, last);
-        buildArea(first, last, padT + plotH);
 
-        if (shaderW != w || shaderH != h || fillShader == null) {
+        if (shaderW != w || shaderH != h || lineShader == null) {
             shaderW = w;
             shaderH = h;
-            fillShader = new LinearGradient(0, padT, 0, padT + plotH,
-                    C.withAlpha(color, 0.30f), C.withAlpha(color, 0.02f), Shader.TileMode.CLAMP);
             lineShader = new LinearGradient(padL, 0, w - padR, 0,
-                    C.withAlpha(color, 0.55f), color, Shader.TileMode.CLAMP);
+                    C.withAlpha(color, 0.45f), color, Shader.TileMode.CLAMP);
         }
-        fillP.setShader(fillShader);
-        c.drawPath(area, fillP);
-        fillP.setShader(null);
-
-        lineP.setStrokeWidth(Ui.dpf(2.3f));
+        // 三层发光：外晕 → 中层 → 主线，画面深处像有一条透光的带子
+        glowP.setColor(C.withAlpha(color, 0.10f));
+        glowP.setShader(null);
+        c.drawPath(path, glowP);
+        midP.setColor(C.withAlpha(color, 0.28f));
+        c.drawPath(path, midP);
         lineP.setShader(lineShader);
         c.drawPath(path, lineP);
         lineP.setShader(null);
 
-        // 均值参考线（只在非电压模式下画，电压均值意义不大）
-        if (metric != 2 && avg > 0 && avg > loS && avg < hiS) {
-            float ay = padT + plotH * (1f - (avg - loS) / (hiS - loS));
-            avgP.setColor(C.withAlpha(color, 0.38f));
-            c.drawLine(padL, ay, w - padR, ay, avgP);
-            axisP.setColor(C.withAlpha(color, 0.75f));
-            axisP.setTextAlign(Paint.Align.LEFT);
-            c.drawText("均值 " + label(metric, avg), padL + Ui.dpf(4), ay - Ui.dpf(3), axisP);
+        int headIdx = last - 1;
+        drawHeader(c, w, padL, padR, vals[headIdx], avg, vmax);
+
+        // 峰值胶囊：只在「明显高于均值」且上方真有空间时挂，避免压住读数带和曲线
+        if (metric != 2 && n >= 10 && vmax > avg * 1.35f) {
+            int peakIdx = first;
+            for (int i = first; i < last; i++) if (disp[i] > disp[peakIdx]) peakIdx = i;
+            if (py[peakIdx] > padT + Ui.dpf(26)) {
+                drawPeakChip(c, padL, plotW, padT, disp[peakIdx], px[peakIdx], py[peakIdx]);
+            }
         }
 
-        // 直播点：呼吸感来自时间而不是随机数，静止时也会轻微起伏
-        int headIdx = last - 1;
+        drawTimePills(c, padL, padR, h, w);
+
         float headX = px[headIdx];
         float headY = py[headIdx];
         if (panMs <= 0 && now - lastDataAt <= HEAD_MS) {
@@ -295,81 +317,132 @@ public class LiveChart extends View {
             headY = py[headIdx];
         }
         if (panMs > 0) {
-            // 回看模式：不呼吸，画一根竖向游标 + 读数，并提示怎么回到实时
-            float cx2 = px[headIdx];
-            axisP.setColor(C.withAlpha(color, 0.55f));
-            c.drawLine(cx2, padT, cx2, padT + plotH, gridDash);
+            // 回看：竖线 + 气泡，气泡里同时写「退了多久」和「那一刻的值」
+            fieldP.setColor(C.withAlpha(color, 0.45f));
+            fieldP.setPathEffect(new DashPathEffect(new float[]{Ui.dpf(3f), Ui.dpf(4f)}, 0));
+            c.drawLine(px[headIdx], padT, px[headIdx], padT + plotH, fieldP);
+            fieldP.setPathEffect(new DashPathEffect(new float[]{Ui.dpf(3f), Ui.dpf(5f)}, 0));
             haloP.setColor(C.withAlpha(color, 0.55f));
-            c.drawCircle(headX, headY, Ui.dpf(4.4f), haloP);
-            dotP.setColor(C.mix(color, 0xFFFFFFFF, 0.65f));
-            c.drawCircle(headX, headY, Ui.dpf(2.4f), dotP);
-            axisP.setTextAlign(Paint.Align.CENTER);
-            axisP.setColor(C.withAlpha(C.text2, 0.9f));
-            c.drawText("回看 −" + shortAgo(panMs) + " · 松手 3 秒回到实时",
-                    padL + plotW / 2f, padT + Ui.dpf(12), axisP);
+            c.drawCircle(headX, headY, Ui.dpf(4.2f), haloP);
+            dotP.setColor(C.mix(color, 0xFFFFFFFF, 0.68f));
+            c.drawCircle(headX, headY, Ui.dpf(2.3f), dotP);
+            drawBubble(c, padL, padR, padT, px[headIdx] - padL, w,
+                    "−" + shortAgo(panMs) + " · " + label(metric, vals[headIdx]));
         } else {
             float phase = (now % 1600L) / 1600f;
             float pulse = 0.5f + 0.5f * (float) Math.sin(phase * 2f * (float) Math.PI);
-            haloP.setColor(C.withAlpha(color, 0.10f + 0.14f * pulse));
-            c.drawCircle(headX, headY, Ui.dpf(5.2f + 4.2f * pulse), haloP);
-            haloP.setColor(C.withAlpha(color, 0.55f));
-            c.drawCircle(headX, headY, Ui.dpf(4.4f), haloP);
-            dotP.setColor(C.mix(color, 0xFFFFFFFF, 0.65f));
+            haloP.setColor(C.withAlpha(color, 0.09f + 0.13f * pulse));
+            c.drawCircle(headX, headY, Ui.dpf(5.6f + 4.4f * pulse), haloP);
+            haloP.setColor(C.withAlpha(color, 0.16f));
+            c.drawCircle(headX, headY, Ui.dpf(7f), haloP);
+            dotP.setColor(C.mix(color, 0xFFFFFFFF, 0.7f));
             c.drawCircle(headX, headY, Ui.dpf(2.4f), dotP);
         }
-
-        // 当前读数（右上角，带单位）：回看时显示的是游标处的值
-        txP.setColor(C.text2);
-        txP.setTextSize(Ui.dpf(11f));
-        txP.setTypeface(Ui.SEMI);
-        txP.setTextAlign(Paint.Align.RIGHT);
-        c.drawText(label(metric, vals[headIdx]), w - padR - Ui.dpf(2), padT + Ui.dpf(11), txP);
-
-        // 左端渐隐
-        edgeFade(c, padL, padT, plotH, w);
     }
 
-    private void edgeFade(Canvas c, float padL, float padT, float plotH, int w) {
-        Paint p = fillP;
-        p.setShader(new LinearGradient(padL, 0, padL + Ui.dpf(26), 0,
-                C.dark ? 0xCC07090D : 0xCCF4F6FA, 0x00000000, Shader.TileMode.CLAMP));
-        c.drawRect(padL, padT, padL + Ui.dpf(26), padT + plotH, p);
-        p.setShader(null);
+    // ------------------------------------------------------------ 读数带
+
+    /**
+     * 顶部读数带：左边指标圆点 + 指标名，右边当前值。
+     * 值为 NaN 时（还没数据）只画左边。均值挪到脚注由 DetailPage 显示，这里不再堆字。
+     */
+    private void drawHeader(Canvas c, int w, float padL, float padR,
+                            float now, float avg, float peak) {
+        float cy = Ui.dpf(10.5f);
+        dotP.setColor(C.withAlpha(color, 0.85f));
+        c.drawCircle(padL + Ui.dpf(3.4f), cy - Ui.dpf(0.6f), Ui.dpf(3.4f), dotP);
+
+        labelP.setTypeface(Ui.SEMI);
+        labelP.setTextSize(Ui.dpf(10.5f));
+        labelP.setTextAlign(Paint.Align.LEFT);
+        labelP.setColor(C.text2);
+        c.drawText(metricName(metric), padL + Ui.dpf(11f), cy + Ui.dpf(3f), labelP);
+
+        if (Float.isNaN(now)) return;
+        headP.setTypeface(Ui.SEMI);
+        headP.setTextSize(Ui.dpf(17.5f));
+        headP.setTextAlign(Paint.Align.RIGHT);
+        headP.setColor(C.text);
+        c.drawText(label(metric, now), w - padR, cy + Ui.dpf(6f), headP);
     }
 
-    private void drawAxes(Canvas c, float padL, float padR, float padT, float padB,
-                          int w, int h, float hi, float lo) {
-        float plotW = w - padL - padR;
-        float plotH = h - padT - padB;
+    /** 峰值小胶囊：贴在坡顶上方，左右夹在绘图区内 */
+    private void drawPeakChip(Canvas c, float padL, float plotW, float padT,
+                              float peak, float x, float y) {
+        String text = "峰 " + label(metric, peak);
+        labelP.setTypeface(Ui.REG);
+        labelP.setTextSize(Ui.dpf(9.2f));
+        float tw = labelP.measureText(text);
+        float ph = Ui.dpf(14f);
+        float pw = tw + Ui.dpf(12f);
+        float cx = Ui.clamp(x, padL + pw / 2f, padL + plotW - pw / 2f);
+        float top = Math.max(padT + Ui.dpf(2f), y - Ui.dpf(10f) - ph);
+        pillRect.set(cx - pw / 2f, top, cx + pw / 2f, top + ph);
+        pillP.setColor(C.withAlpha(color, C.dark ? 0.20f : 0.13f));
+        c.drawRoundRect(pillRect, ph / 2f, ph / 2f, pillP);
+        labelP.setTextAlign(Paint.Align.CENTER);
+        labelP.setColor(C.withAlpha(color, 0.95f));
+        c.drawText(text, cx, top + ph / 2f - (labelP.ascent() + labelP.descent()) / 2f, labelP);
+    }
+
+    /** 回看气泡（挂在游标竖线顶上，靠近边缘时夹进画面） */
+    private void drawBubble(Canvas c, float padL, float padR, float padT,
+                            float dxFromLeft, int w, String text) {
+        labelP.setTypeface(Ui.SEMI);
+        labelP.setTextSize(Ui.dpf(9.2f));
+        float tw = labelP.measureText(text);
+        float ph = Ui.dpf(15f);
+        float pw = tw + Ui.dpf(13f);
+        float cx = Ui.clamp(padL + dxFromLeft, padL + pw / 2f, w - padR - pw / 2f);
+        pillRect.set(cx - pw / 2f, padT + Ui.dpf(3f), cx + pw / 2f, padT + Ui.dpf(3f) + ph);
+        pillP.setColor(C.withAlpha(color, C.dark ? 0.26f : 0.16f));
+        c.drawRoundRect(pillRect, ph / 2f, ph / 2f, pillP);
+        labelP.setTextAlign(Paint.Align.CENTER);
+        labelP.setColor(C.text);
+        c.drawText(text, cx, padT + Ui.dpf(3f) + ph / 2f
+                - (labelP.ascent() + labelP.descent()) / 2f, labelP);
+    }
+
+    // ------------------------------------------------------------ 栅格 / 时间轴
+
+    /** 示波器底纹：两条极淡横虚线 + 一条基线，去掉八条竖线（竖线一多整块就像 Excel） */
+    private void drawField(Canvas c, float padL, float padR, float padT,
+                           float plotH, int w, int h) {
         float bottom = padT + plotH;
-        // 横向三条
-        c.drawLine(padL, padT, w - padR, padT, grid);
-        c.drawLine(padL, padT + plotH / 2f, w - padR, padT + plotH / 2f, gridDash);
-        c.drawLine(padL, bottom, w - padR, bottom, grid);
-        // 纵向三条时间刻度
-        for (int i = 0; i <= 2; i++) {
-            float x = padL + plotW * i / 2f;
-            if (i > 0) c.drawLine(x, padT, x, bottom, gridDash);
+        fieldP.setColor(C.withAlpha(C.text3, 0.07f));
+        fieldP.setPathEffect(new DashPathEffect(new float[]{Ui.dpf(3f), Ui.dpf(5f)}, 0));
+        for (int i = 1; i <= 2; i++) {
+            float y = padT + plotH * i / 3f;
+            c.drawLine(padL, y, w - padR, y, fieldP);
         }
-        axisP.setTextAlign(Paint.Align.LEFT);
-        axisP.setColor(C.withAlpha(C.text3, 0.75f));
-        if (!Float.isNaN(hi)) {
-            c.drawText(label(metric, hi), padL + Ui.dpf(3), padT + Ui.dpf(10), axisP);
-            if (metric == 2) {
-                c.drawText(label(metric, (hi + lo) / 2f), padL + Ui.dpf(3),
-                        padT + plotH / 2f - Ui.dpf(2), axisP);
-                c.drawText(label(metric, lo), padL + Ui.dpf(3), bottom - Ui.dpf(3), axisP);
-            } else {
-                c.drawText(label(metric, 0f), padL + Ui.dpf(3), bottom - Ui.dpf(3), axisP);
-            }
-        }
-        axisP.setTextAlign(Paint.Align.CENTER);
-        axisP.setColor(C.withAlpha(C.text3, 0.65f));
-        c.drawText("−2m", padL + Ui.dpf(2), h - Ui.dpf(3), axisP);
-        c.drawText("−1m", padL + plotW / 2f, h - Ui.dpf(3), axisP);
-        axisP.setTextAlign(Paint.Align.RIGHT);
-        c.drawText("现在", w - padR, h - Ui.dpf(3), axisP);
+        fieldSolidP.setPathEffect(null);
+        fieldSolidP.setColor(C.withAlpha(C.text3, 0.24f));
+        c.drawLine(padL, bottom, w - padR, bottom, fieldSolidP);
     }
+
+    private void drawTimePills(Canvas c, float padL, float padR, int h, int w) {
+        float cy = h - Ui.dpf(8.5f);
+        labelP.setTypeface(Ui.REG);
+        labelP.setTextSize(Ui.dpf(9.2f));
+        labelP.setColor(C.withAlpha(C.text3, 0.8f));
+        labelP.setTextAlign(Paint.Align.LEFT);
+        c.drawText("−2m", padL, cy, labelP);
+        labelP.setTextAlign(Paint.Align.CENTER);
+        c.drawText("−1m", padL + (w - padL - padR) / 2f, cy, labelP);
+        labelP.setTextAlign(Paint.Align.RIGHT);
+        labelP.setTypeface(Ui.SEMI);
+        labelP.setColor(panMs > 0 ? C.withAlpha(color, 0.95f) : color);
+        c.drawText(panMs > 0 ? "回看中" : "现在", w - padR, cy, labelP);
+    }
+
+    private void drawHint(Canvas c, int w, int h, String text) {
+        txtP.setColor(C.text3);
+        txtP.setTextSize(Ui.dpf(11));
+        txtP.setTextAlign(Paint.Align.CENTER);
+        c.drawText(text, w / 2f, h / 2f, txtP);
+    }
+
+    // ------------------------------------------------------------ 曲线
 
     /**
      * 单调三次 Hermite（Fritsch–Carlson）：视觉上图是平滑的，
@@ -379,7 +452,6 @@ public class LiveChart extends View {
         path.reset();
         path.moveTo(px[first], py[first]);
         if (last - 1 <= first) return;
-        // 1.3.1：切线缓冲复用（原来是每帧 new float[count]，5Hz 下就是每秒 5 次分配）
         float[] m = tanBuf;
         int end = last - 1;
         for (int i = first; i < last; i++) {
@@ -407,24 +479,12 @@ public class LiveChart extends View {
             float c1y = py[i] + m[i] * h / 3f;
             float c2x = px[i + 1] - h / 3f;
             float c2y = py[i + 1] - m[i + 1] * h / 3f;
-            // 控制点加限幅，极端抖动也不会甩出画面
             c1y = Ui.clamp(c1y, Math.min(py[i], py[i + 1]) - h * 0.6f,
                     Math.max(py[i], py[i + 1]) + h * 0.6f);
             c2y = Ui.clamp(c2y, Math.min(py[i], py[i + 1]) - h * 0.6f,
                     Math.max(py[i], py[i + 1]) + h * 0.6f);
             path.cubicTo(c1x, c1y, c2x, c2y, px[i + 1], py[i + 1]);
         }
-    }
-
-    private void buildArea(int first, int last, float bottom) {
-        area.reset();
-        area.moveTo(px[first], bottom);
-        area.lineTo(px[first], py[first]);
-        for (int i = first + 1; i < last; i++) {
-            area.lineTo(px[i], py[i]);
-        }
-        area.lineTo(px[last - 1], bottom);
-        area.close();
     }
 
     private static float slope(float[] x, float[] y, int i, int j) {
@@ -434,11 +494,8 @@ public class LiveChart extends View {
     }
 
     /**
-     * 1.3.3：按住图表往回看。
-     *
-     * <p>手指往右拖 → 窗口整体往左挪，看更早的波形；拖回左边就是回到实时。
-     * 松手后 3 秒自动归位，避免用户以为「图卡住了」。拖的时候禁止父 ScrollView 抢手势，
-     * 否则纵向滑动会把页面滚走。</p>
+     * 按住图表往回看：手指往右拖 → 窗口整体往左挪；松手 3 秒归位。
+     * 拖动期间禁止父 ScrollView 抢手势，否则纵向滑动会把页面滚走。
      */
     @Override
     public boolean onTouchEvent(android.view.MotionEvent e) {
@@ -453,10 +510,9 @@ public class LiveChart extends View {
                 if (!dragging) return false;
                 float dx = e.getX() - downX;
                 downX = e.getX();
-                // 位移比例 × 窗口长度 = 回看时长；往右拖是正方向
                 panMs += (long) (dx / Math.max(1f, plotWCache) * WINDOW_MS);
                 if (panMs < 0) panMs = 0;
-                if (panMs > 90_000L) panMs = 90_000L;   // 环形缓冲只留 3 分钟，再多也没数据
+                if (panMs > 90_000L) panMs = 90_000L;
                 invalidate();
                 return true;
             }
@@ -478,11 +534,10 @@ public class LiveChart extends View {
         return (s / 60) + "m" + (s % 60) + "s";
     }
 
-    private void drawHint(Canvas c, int w, int h, String text) {
-        txP.setColor(C.text3);
-        txP.setTextSize(Ui.dpf(11));
-        txP.setTextAlign(Paint.Align.CENTER);
-        c.drawText(text, w / 2f, h / 2f, txP);
+    private static String metricName(int metric) {
+        if (metric == 1) return "电流";
+        if (metric == 2) return "电压";
+        return "功率";
     }
 
     private static String label(int metric, float v) {
@@ -491,6 +546,6 @@ public class LiveChart extends View {
                     : Math.round(v) + " mW";
         }
         if (metric == 1) return Math.round(v) + " mA";
-        return String.format(java.util.Locale.US, "%.2f V", v);
+        return String.format(java.util.Locale.US, LiveStream.voltEstimated() ? "≈%.2f V" : "%.2f V", v);
     }
 }

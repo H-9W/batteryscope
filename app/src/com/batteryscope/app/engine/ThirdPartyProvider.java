@@ -39,9 +39,20 @@ public final class ThirdPartyProvider implements Provider {
     private static long calcKey = -1;
     private static double calcUa = 0;
     private static int calcSpan = 0;
+    private static boolean calcReady = false;
+    private static long calcDelta = 0;
+    private static long calcStep = 0;
+    private static long calcNeed = 0;
+    private static int calcSamples = 0;
 
     private static volatile int lastSpanSec = 0;
     private static volatile String lastMethod = "";
+    /** 窗口是否已经铺满：铺满但净流量为 0 属于「有结论的 0」，不是「没数据」 */
+    private static volatile boolean lastReady = false;
+    private static volatile long lastDelta = 0;
+    private static volatile long lastStep = 0;
+    private static volatile long lastNeed = 0;
+    private static volatile int lastSamples = 0;
 
     @Override
     public String name() {
@@ -91,22 +102,42 @@ public final class ThirdPartyProvider implements Provider {
             m.curUa = (int) Math.round(netUa / 1000.0) * 1000;
             method = "电荷积分 " + lastSpanSec + "s 窗";
             m.curEst = false;
+        } else if (lastReady) {
+            // 窗口已经铺满、电荷计数器确实没有净变化：这是一个「0」的结论，
+            // 不是「没数据」。满电静置、充电已停都会这样，界面要显示 0 而不是 --。
+            m.curUa = 0;
+            m.zeroValid = true;
+            method = "电荷净流量 0 · " + lastSpanSec + "s 窗";
+        } else if (lastSpanSec > 0 && lastNeed > 0 && lastDelta < lastNeed) {
+            m.curUa = 0;
+            method = "等计数器 " + (lastDelta / 1000) + "/" + (lastNeed / 1000) + " mAh";
         } else {
             m.curUa = 0;
-            method = "等待电荷窗口";
+            method = "窗口 " + Math.min(lastSpanSec, 45) + "/45s";
         }
         m.method = method;
         lastMethod = method;
 
-        if (m.hasVolt() && m.hasCurrent()) {
+        if (m.hasVolt() && (m.hasCurrent() || m.zeroValid)) {
             double watt = (m.voltMv / 1000.0) * (Math.abs(m.curUa) / 1_000_000.0);
             // 物理闸门：低于 3 mW 或高于 130 W 的，一律是口径错了，不给数
-            if (watt >= 0.003 && watt <= 130.0) {
+            if (m.zeroValid && m.curUa == 0) {
+                m.powerMw = 0;
+            } else if (watt >= 0.003 && watt <= 130.0) {
                 m.powerMw = (int) Math.round(watt * 1000);
             }
         }
         m.confidence = confidence(m, netUa != 0);
-        if (!m.hasCurrent()) m.note = "电荷计数器还没有走出足够一格";
+        if (!m.hasCurrent() && !m.zeroValid) {
+            m.note = lastSpanSec < 45
+                    ? "窗口还没铺满（" + lastSpanSec + "s / 45s，已 " + lastSamples + " 帧）"
+                    : "电荷计数器还没有走出足够一格";
+        } else if (m.zeroValid) {
+            m.note = lastStep <= 0
+                    ? "满电静置：电荷计数器这段时间没有净变化，净流量按 0 计"
+                    : "满电静置或净流量低于计数器分辨率（Δ" + (lastDelta / 1000)
+                    + " mAh / 格 " + (lastStep / 1000) + " mAh）";
+        }
         return m;
     }
 
@@ -144,10 +175,17 @@ public final class ThirdPartyProvider implements Provider {
      */
     private static synchronized double theilSenUa(long now) {
         lastSpanSec = 0;
+        lastReady = false;
+        lastSamples = count;
         if (count < 4) return 0;
         // 同一帧不重复算：窗口最大 8 分钟、样本间隔 ≥1.2 秒，一帧算一次完全够
         if (calcKey == hTs[head] && calcKey > 0) {
             lastSpanSec = calcSpan;
+            lastReady = calcReady;
+            lastDelta = calcDelta;
+            lastStep = calcStep;
+            lastNeed = calcNeed;
+            lastSamples = calcSamples;
             return calcUa;
         }
         int m = 0;
@@ -159,10 +197,12 @@ public final class ThirdPartyProvider implements Provider {
             idxBuf[m++] = i;
         }
         int[] idx = idxBuf;
+        lastSamples = m;
         if (m < 4) {
             calcKey = hTs[head];
             calcUa = 0;
             calcSpan = 0;
+            calcReady = false;
             return 0;
         }
         int newest = idx[0];
@@ -172,6 +212,8 @@ public final class ThirdPartyProvider implements Provider {
             calcKey = hTs[head];
             calcUa = 0;
             calcSpan = 0;
+            calcReady = false;
+            lastSpanSec = (int) (span / 1000);
             return 0;
         }
         lastSpanSec = (int) (span / 1000);
@@ -179,12 +221,20 @@ public final class ThirdPartyProvider implements Provider {
 
         long step = stepOf(idx, m);
         long delta = Math.abs(hCc[newest] - hCc[oldest]);
-        // 一格 5 mAh 的机型，1 格变化在 2 分钟窗口里已经够算；窗口短则要求 2 格，
-        // 避免把一跳台阶当成整段斜率。
-        long need = span >= 120_000L ? step : 2L * step;
+        lastDelta = delta;
+        lastStep = step;
+        // 一格 5 mAh 的机型，1 格变化在 1.5 分钟窗口里已经够算（再长就太慢）；
+        // 窗口短则要求 2 格，避免把一跳台阶当成整段斜率。
+        long need = span >= 90_000L ? step : 2L * step;
+        lastNeed = need;
+        calcDelta = delta;
+        calcStep = step;
+        calcNeed = need;
+        calcSamples = m;
         if (step > 0 && delta < need) {
             calcKey = hTs[head];
             calcUa = 0;
+            calcReady = false;
             return 0;
         }
 
@@ -206,11 +256,14 @@ public final class ThirdPartyProvider implements Provider {
         if (n < 6) {
             calcKey = hTs[head];
             calcUa = 0;
+            calcReady = false;
             return 0;
         }
         java.util.Arrays.sort(slopes, 0, n);
         double med = (n % 2 == 1) ? slopes[n / 2] : (slopes[n / 2 - 1] + slopes[n / 2]) / 2.0;
         calcKey = hTs[head];
+        calcReady = true;
+        lastReady = true;
         if (Math.abs(med) < 500) {
             calcUa = 0;
             return 0;
@@ -232,14 +285,24 @@ public final class ThirdPartyProvider implements Provider {
         return d[n / 2];
     }
 
-    public static synchronized void reset() {
-        head = -1;
+    /** 后台采样线程直接喂历史窗口（不经过 measure，避免依赖界面刷新） */
+    static synchronized void pushSample(Snap s) {
+        push(s);
+    }
+
+    public static synchronized void reset() {        head = -1;
         count = 0;
         lastSpanSec = 0;
         lastMethod = "";
+        lastReady = false;
+        lastDelta = 0;
+        lastStep = 0;
+        lastNeed = 0;
+        lastSamples = 0;
         calcKey = -1;
         calcUa = 0;
         calcSpan = 0;
+        calcReady = false;
     }
 
     public static String lastMethod() {

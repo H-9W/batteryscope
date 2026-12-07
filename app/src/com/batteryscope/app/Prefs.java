@@ -28,6 +28,10 @@ public final class Prefs {
     public static final String K_UPD_AUTO = "update_auto";
     public static final String K_UPD_AT = "update_last_check";
     public static final String K_UPD_SKIP = "update_skip_tag";
+    // 1.3.4：电量提醒 —— 低电量阈值、充满提醒、开关（提醒时机由服务自己算，不落盘）
+    public static final String K_ALERT = "alert_on";
+    public static final String K_ALERT_LOW = "alert_low";
+    public static final String K_ALERT_FULL = "alert_full";
 
     private Prefs() {
     }
@@ -37,11 +41,14 @@ public final class Prefs {
     }
 
     public static int themeMode() {
-        return sp.getInt(K_THEME, -1);
+        // 1.3.5 修复：老版本里主题存的是 0/1/2，新版本用 -1/0/1。
+        // 直接拿老值去索引长度为 3 的文案数组会越界闪退（切主题时重建设置页就会崩），这里统一收敛。
+        int v = sp.getInt(K_THEME, -1);
+        return v > 1 ? 1 : (v < -1 ? -1 : v);
     }
 
     public static void themeMode(int v) {
-        sp.edit().putInt(K_THEME, v).apply();
+        sp.edit().putInt(K_THEME, v > 1 ? 1 : (v < -1 ? -1 : v)).apply();
     }
 
     public static int interval() {
@@ -149,6 +156,35 @@ public final class Prefs {
 
     public static void lastStats(long v) {
         sp.edit().putLong(K_LAST_STATS, v).apply();
+    }
+
+    // ---------------------------------------------------------- 1.3.4 电量提醒
+
+    /** 电量提醒总开关，默认开 */
+    public static boolean alertOn() {
+        return sp.getBoolean(K_ALERT, true);
+    }
+
+    public static void alertOn(boolean v) {
+        sp.edit().putBoolean(K_ALERT, v).apply();
+    }
+
+    /** 低电量阈值（%），默认 20 */
+    public static int alertLow() {
+        return sp.getInt(K_ALERT_LOW, 20);
+    }
+
+    public static void alertLow(int v) {
+        sp.edit().putInt(K_ALERT_LOW, v).apply();
+    }
+
+    /** 充到 90% 时提醒一次「可以拔了」，默认开 */
+    public static boolean alertFull() {
+        return sp.getBoolean(K_ALERT_FULL, true);
+    }
+
+    public static void alertFull(boolean v) {
+        sp.edit().putBoolean(K_ALERT_FULL, v).apply();
     }
 
     // ---------------------------------------------------------- 上次导出的报告

@@ -12,6 +12,7 @@ import android.os.PowerManager;
 
 import com.batteryscope.app.core.LiveStream;
 import com.batteryscope.app.core.Shell;
+import com.batteryscope.app.engine.EngineHub;
 
 import java.util.List;
 
@@ -455,6 +456,12 @@ public class BatteryReader {
                         Snap s = r.read(Shell.active());
                         fastSnap = s;
                         fastAt = System.currentTimeMillis();
+                        // 1.3.5：第三方引擎的电荷窗口靠这里喂，否则只有界面刷新时才采样，
+                        // 页面一关窗口就永远铺不满（一直「等待电荷窗口」）
+                        try {
+                            EngineHub.feed(s);
+                        } catch (Throwable ignored) {
+                        }
                         // 每 10 分钟在后台把健康度/设计容量这类慢变量刷新一次（缓存供 UI 直读）
                         if (Shell.active() && System.currentTimeMillis() - lastDetail > 600000L) {
                             lastDetail = System.currentTimeMillis();
