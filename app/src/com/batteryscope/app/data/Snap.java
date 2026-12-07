@@ -42,6 +42,12 @@ public class Snap {
     public boolean voltEst;
     public boolean curEst;
 
+    // 1.3：交给第三方引擎的「系统原始口径」，不经过自研引擎的清洗与换算。
+    // 第三方引擎要独立复算，就必须拿到原始广播值，而不是我们加工过的结果。
+    public int bcastVoltMv;
+    public int bcastTempTenth;
+    public int bcastCurRaw;
+
     public double levelPct() {
         return scale <= 1 ? level : level * 100.0 / scale;
     }

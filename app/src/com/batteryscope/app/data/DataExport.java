@@ -126,6 +126,12 @@ public final class DataExport {
         sb.append("  \"device\": \"").append(esc(Build.MANUFACTURER + " " + Build.MODEL)).append("\",\n");
         sb.append("  \"android\": \"").append(esc(Build.VERSION.RELEASE)).append("\",\n");
         sb.append("  \"channel\": \"").append(esc(channelName())).append("\",\n");
+        // 1.3：把检测引擎的配置一并写进文件头，拿到 JSON 的人才知道这些数出自哪套引擎
+        sb.append("  \"engines\": {\"dual\": ").append(com.batteryscope.app.Prefs.dualEngine())
+                .append(", \"primary\": \"")
+                .append(esc(com.batteryscope.app.Prefs.primaryEngine() == 1 ? "self"
+                        : (com.batteryscope.app.Prefs.primaryEngine() == 2 ? "third" : "auto")))
+                .append("\", \"self\": \"instant\", \"third\": \"coulomb-integral\"},\n");
         sb.append("  \"units\": {\"volt\": \"mV\", \"current\": \"uA\", \"power\": \"mW\", ")
                 .append("\"charge\": \"uAh\", \"temp\": \"0.1C\"},\n");
 

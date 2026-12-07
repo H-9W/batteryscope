@@ -135,6 +135,8 @@ public final class HtmlExport {
         sb.append("<p class=\"muted\">生成时间 ").append(esc(Fmt.full(now)))
                 .append(" · 设备 ").append(esc(model))
                 .append(" · 数据通道 ").append(esc(channelName()))
+                .append(" · 检测引擎 ").append(esc(com.batteryscope.app.Prefs.dualEngine()
+                        ? "双引擎（自研 + 第三方）" : "仅自研"))
                 .append(" · Android ").append(esc(Build.VERSION.RELEASE)).append("</p>\n");
         sb.append("</header>\n");
 

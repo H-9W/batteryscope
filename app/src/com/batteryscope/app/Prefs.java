@@ -21,6 +21,9 @@ public final class Prefs {
     public static final String K_LAST_HTML_SIZE = "last_html_size";
     // 1.2.4：手动锁定常规模式——不调用 su / Shizuku，方便对比与省电，也方便验证常规链路
     public static final String K_FORCE_BASE = "force_base";
+    // 1.3：双引擎检测（自研 + 第三方），以及采纳哪一路做主显示
+    public static final String K_DUAL = "dual_engine";
+    public static final String K_PRIMARY = "primary_engine";
 
     private Prefs() {
     }
@@ -86,6 +89,26 @@ public final class Prefs {
 
     public static void multiCore(boolean v) {
         sp.edit().putBoolean(K_MULTICORE, v).apply();
+    }
+
+    // ---------------------------------------------------------- 1.3 双引擎
+
+    /** 第三方引擎默认开启：两套独立实现互校，关掉后只用自研引擎 */
+    public static boolean dualEngine() {
+        return sp.getBoolean(K_DUAL, true);
+    }
+
+    public static void dualEngine(boolean v) {
+        sp.edit().putBoolean(K_DUAL, v).apply();
+    }
+
+    /** 0 自动（按自评）/ 1 自研优先 / 2 第三方优先 */
+    public static int primaryEngine() {
+        return sp.getInt(K_PRIMARY, 0);
+    }
+
+    public static void primaryEngine(int v) {
+        sp.edit().putInt(K_PRIMARY, v).apply();
     }
 
     public static long lastStats() {

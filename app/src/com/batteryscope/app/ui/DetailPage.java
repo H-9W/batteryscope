@@ -18,6 +18,9 @@ import com.batteryscope.app.core.Shell;
 import com.batteryscope.app.data.BatteryAudit;
 import com.batteryscope.app.data.Repo;
 import com.batteryscope.app.data.Snap;
+import com.batteryscope.app.engine.EngineHub;
+import com.batteryscope.app.engine.Fusion;
+import com.batteryscope.app.engine.Meter;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -34,6 +37,7 @@ public class DetailPage extends Page {
     private final float[] statBuf = new float[LiveStream.CAP];
     private final long[] statTs = new long[LiveStream.CAP];
 
+    private BatteryInfoCard infoCard;
     private TextView vVolt, vCur, vTemp, vLevel, vFull, vDesign, vHealth, vCycle, vTech, vStatus,
             vSysHealth, tHealthSub, tSysSub, tFullSub, tCycleSub, tAuditVal;
     private BatteryAudit audit;
@@ -91,40 +95,25 @@ public class DetailPage extends Page {
         live.addView(stats);
         add(live, 0);
 
-        // ---------------- 电池参数
-        section("电池信息", Shell.active() ? "sysfs 直读" : "框架读数");
-        GlassCard info = card(26, 16);
-        vVolt = Ui.value(ctx, "--", 13);
-        vCur = Ui.value(ctx, "--", 13);
-        vTemp = Ui.value(ctx, "--", 13);
-        vLevel = Ui.value(ctx, "--", 13);
-        vFull = Ui.value(ctx, "--", 13);
-        vDesign = Ui.value(ctx, "--", 13);
-        vHealth = Ui.value(ctx, "--", 13);
-        vCycle = Ui.value(ctx, "--", 13);
-        vTech = Ui.value(ctx, "--", 13);
-        vStatus = Ui.value(ctx, "--", 13);
-        vSysHealth = Ui.value(ctx, "--", 13);
-
-        tHealthSub = Ui.tv(ctx, "满充容量 ÷ 设计容量", 10.5f, Ui.REG, C.text3);
-        tSysSub = Ui.tv(ctx, "安全等级，不等于容量", 10.5f, Ui.REG, C.text3);
-        tFullSub = Ui.tv(ctx, "现在最多能装多少电", 10.5f, Ui.REG, C.text3);
-        tCycleSub = Ui.tv(ctx, "完整充放一次算一次", 10.5f, Ui.REG, C.text3);
-
-        info.addView(infoRow("实时电压", vVolt));
-        info.addView(infoRow("实时电流", vCur));
-        info.addView(infoRow("电池温度", vTemp));
-        info.addView(divider());
-        info.addView(infoRow("当前电量", vLevel));
-        info.addView(subRow("满充容量", tFullSub, vFull));
-        info.addView(infoRow("设计容量", vDesign));
-        info.addView(subRow("容量健康度", tHealthSub, vHealth));
-        info.addView(subRow("系统状态", tSysSub, vSysHealth));
-        info.addView(subRow("循环次数", tCycleSub, vCycle));
-        info.addView(divider());
-        info.addView(infoRow("电池技术", vTech));
-        info.addView(infoRow("电池状态", vStatus));
-        add(info, 0);
+        // ---------------- 电池参数（1.3：整块换成 BatteryInfoCard 新架构）
+        infoCard = new BatteryInfoCard(ctx);
+        infoCard.blur(false);
+        vVolt = infoCard.vVolt;
+        vCur = infoCard.vCur;
+        vTemp = infoCard.vTemp;
+        vLevel = infoCard.vLevel;
+        vFull = infoCard.vFull;
+        vDesign = infoCard.vDesign;
+        vHealth = infoCard.vHealth;
+        vCycle = infoCard.vCycle;
+        vTech = infoCard.vTech;
+        vStatus = infoCard.vStatus;
+        vSysHealth = infoCard.vSysHealth;
+        tHealthSub = infoCard.tHealthSub;
+        tSysSub = infoCard.tSysSub;
+        tFullSub = infoCard.tFullSub;
+        tCycleSub = infoCard.tCycleSub;
+        add(infoCard, 0);
 
         // 三路交叉核对入口（1.2 新增：健康度不再只给一个裸数字）
         GlassCard auditCard = card(24, 4);
@@ -239,10 +228,9 @@ public class DetailPage extends Page {
         refreshStats();
 
         Snap s = reader.read(false);
-        vVolt.setText((s.voltEst ? "≈" : "") + Fmt.volt(s.voltMv));
-        vCur.setText((s.curEst ? "≈" : "") + Fmt.current(s.curUa));
-        vTemp.setText(Fmt.temp(s.tempTenth));
-        vLevel.setText(Math.round(s.levelPct()) + "%");
+        // 1.3：电池信息整块由 BatteryInfoCard 渲染，双引擎结果一并注入
+        Fusion.Dual d = EngineHub.dual(ctx, s);
+        if (infoCard != null) infoCard.bind(s, d);
         vTech.setText(s.tech == null ? "锂离子" : s.tech);
         vStatus.setText(statusText(s.status, s.plugged));
 
@@ -750,15 +738,32 @@ public class DetailPage extends Page {
             return;
         }
         float last = statBuf[n - 1];
-        float max = 0f;
         double sum = 0;
+        int m = 0;
+        float[] pos = new float[n];
         for (int i = 0; i < n; i++) {
-            max = Math.max(max, statBuf[i]);
-            sum += statBuf[i];
+            if (statBuf[i] > 0) {
+                pos[m++] = statBuf[i];
+                sum += statBuf[i];
+            }
         }
+        if (m == 0) {
+            return;
+        }
+        // 1.3：先按中位数识别「坏帧尖峰」，峰值只在正常量级里取。
+        // 一帧单位错位能把峰值顶到 34 W，而真实充电只有 1 W —— 这种数不该进统计。
+        java.util.Arrays.sort(pos, 0, m);
+        float med = pos[m / 2];
+        float cap = metric == 0 ? Math.max(med * 4f, med + 3000f)
+                : (metric == 1 ? Math.max(med * 4f, med + 1500f) : med + 500f);
+        float peak = 0f;
+        for (int i = 0; i < m; i++) {
+            if (pos[i] <= cap) peak = Math.max(peak, pos[i]);
+        }
+        if (peak <= 0) peak = med;
         tvNow.setText(fmtMetric(last));
-        tvMax.setText(fmtMetric(max));
-        tvAvg.setText(fmtMetric((float) (sum / n)));
+        tvMax.setText(fmtMetric(peak));
+        tvAvg.setText(fmtMetric((float) (sum / m)));
     }
 
     private String fmtMetric(float x) {

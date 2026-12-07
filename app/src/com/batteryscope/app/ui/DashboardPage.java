@@ -17,6 +17,9 @@ import com.batteryscope.app.data.BatteryReader;
 import com.batteryscope.app.data.PowerVerify;
 import com.batteryscope.app.data.Repo;
 import com.batteryscope.app.data.Snap;
+import com.batteryscope.app.engine.EngineHub;
+import com.batteryscope.app.engine.Fusion;
+import com.batteryscope.app.engine.Meter;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -41,6 +44,12 @@ public class DashboardPage extends Page {
     private final TextView[] verifyTag = new TextView[PowerVerify.N];
     private long lastVerifyAt = 0;
     private PowerVerify.Result lastVerify;
+
+    // 1.3：双引擎（自研 + 第三方）
+    private GlassCard dualCard;
+    private TextView dualPill, dualPower, dualConsistency, dualSelfVal, dualThirdVal, dualSelfTag, dualThirdTag, dualNote;
+    private Fusion.Dual dual;
+    private long dualAt = 0;
 
     private long lastAgg = 0;
     private int lastLevel = -1;
@@ -85,6 +94,7 @@ public class DashboardPage extends Page {
         st.addView(tvRemain);
         hero.addView(st);
         add(hero, 0);
+        buildDualCard();
         buildVerifyCard();
 
         // ---------------- 今日损耗
@@ -220,6 +230,214 @@ public class DashboardPage extends Page {
         return v;
     }
 
+    // ------------------------------------------------------------- 双引擎检测（1.3）
+
+    private void buildDualCard() {
+        dualCard = card(26, 16);
+        dualCard.blur(false);
+        dualCard.strong(true);
+
+        LinearLayout hr = Ui.row(ctx);
+        hr.addView(Ui.tv(ctx, "双引擎检测", 14, Ui.SEMI, C.text));
+        hr.addView(new View(ctx), Ui.lpw(1));
+        dualPill = Ui.tv(ctx, "待采样", 10.5f, Ui.SEMI, C.text3);
+        dualPill.setPadding(Ui.dp(9), Ui.dp(4), Ui.dp(9), Ui.dp(4));
+        dualPill.setBackground(Shapes.round(C.withAlpha(C.text3, 0.12f), 11));
+        hr.addView(dualPill);
+        dualCard.addView(hr);
+
+        LinearLayout mr = Ui.row(ctx);
+        LinearLayout mc = Ui.column(ctx);
+        LinearLayout lab = Ui.row(ctx);
+        lab.addView(Ui.tv(ctx, "交叉采纳功率", 11, Ui.REG, C.text3));
+        lab.addView(new View(ctx), Ui.lpw(1));
+        mc.addView(lab);
+        dualPower = Ui.value(ctx, "--", 23);
+        mc.addView(dualPower);
+        mr.addView(mc, Ui.lpw(1));
+        dualConsistency = Ui.tv(ctx, "一致性 --", 11.5f, Ui.REG, C.text3);
+        dualConsistency.setGravity(Gravity.END);
+        mr.addView(dualConsistency);
+        LinearLayout.LayoutParams mrlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mrlp.topMargin = Ui.dp(9);
+        dualCard.addView(mr, mrlp);
+
+        dualCard.addView(divider());
+
+        int[] dots = {C.accent, C.green};
+        String[] names = {"自研引擎", "第三方引擎"};
+        TextView[] vals = new TextView[2];
+        TextView[] tags = new TextView[2];
+        for (int i = 0; i < 2; i++) {
+            LinearLayout r = Ui.row(ctx);
+            r.setPadding(0, Ui.dp(7), 0, Ui.dp(7));
+            View dot = new View(ctx);
+            dot.setBackground(Shapes.round(dots[i], 3));
+            r.addView(dot, new LinearLayout.LayoutParams(Ui.dp(7), Ui.dp(7)));
+            TextView nm = Ui.tv(ctx, names[i], 12, Ui.SEMI, C.text2);
+            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            nlp.leftMargin = Ui.dp(7);
+            r.addView(nm, nlp);
+            tags[i] = Ui.tv(ctx, i == 0 ? "瞬时" : "积分", 9.5f, Ui.REG, C.text3);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.leftMargin = Ui.dp(6);
+            r.addView(tags[i], tlp);
+            r.addView(new View(ctx), Ui.lpw(1));
+            vals[i] = Ui.tv(ctx, "--", 13, Ui.SEMI, C.text);
+            vals[i].setGravity(Gravity.END);
+            r.addView(vals[i]);
+            dualCard.addView(r);
+        }
+        dualSelfVal = vals[0];
+        dualThirdVal = vals[1];
+        dualSelfTag = tags[0];
+        dualThirdTag = tags[1];
+
+        dualNote = Ui.tv(ctx, "两套独立实现同时测量：自研看瞬时电流，第三方只看电荷净流量",
+                10.5f, Ui.REG, C.text3);
+        dualNote.setLineSpacing(Ui.dpf(3), 1f);
+        LinearLayout.LayoutParams nlp2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nlp2.topMargin = Ui.dp(7);
+        dualCard.addView(dualNote, nlp2);
+
+        TextView more = Ui.tv(ctx, "两套引擎怎么互相验证 ›", 11, Ui.SEMI, C.accent);
+        more.setGravity(Gravity.END);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.topMargin = Ui.dp(8);
+        dualCard.addView(more, mlp);
+        dualCard.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dualDetail();
+            }
+        });
+        add(dualCard, 10);
+    }
+
+    private void refreshDual(Snap s) {
+        if (dualCard == null) return;
+        dualCard.setVisibility(Prefs.dualEngine() ? View.VISIBLE : View.GONE);
+        Fusion.Dual d = EngineHub.dual(ctx, s);
+        dual = d;
+        dualAt = System.currentTimeMillis();
+        if (d == null) return;
+
+        int color;
+        switch (d.verdict) {
+            case Fusion.AGREE:
+                color = C.green;
+                break;
+            case Fusion.MINOR:
+                color = C.orange;
+                break;
+            case Fusion.CLASH:
+                color = C.red;
+                break;
+            case Fusion.SELF_ONLY:
+            case Fusion.THIRD_ONLY:
+                color = C.orange;
+                break;
+            default:
+                color = C.text3;
+        }
+        dualPill.setText(d.title);
+        dualPill.setTextColor(color);
+        dualPill.setBackground(Shapes.round(C.withAlpha(color, C.dark ? 0.20f : 0.12f), 11));
+
+        dualPower.setText(d.hasPower() ? (d.finalVoltEst || d.finalCurEst ? "≈" : "")
+                + Fmt.power(d.watt()) : "--");
+        if (!Prefs.dualEngine()) {
+            dualConsistency.setText("双引擎已关闭");
+            dualConsistency.setTextColor(C.text3);
+        } else if (d.verdict == Fusion.AGREE || d.verdict == Fusion.MINOR || d.verdict == Fusion.CLASH) {
+            dualConsistency.setText("Δ" + d.powerDeltaPct + "% · 评分 " + d.score);
+            dualConsistency.setTextColor(d.verdict == Fusion.AGREE ? C.green
+                    : (d.verdict == Fusion.MINOR ? C.orange : C.red));
+        } else {
+            dualConsistency.setText("单源 · 未交叉验证");
+            dualConsistency.setTextColor(C.orange);
+        }
+
+        Meter a = d.self;
+        Meter b = d.third;
+        dualSelfVal.setText(a != null && a.valid() ? (a.voltEst || a.curEst ? "≈" : "")
+                + Fmt.power(a.watt()) : "--");
+        dualThirdVal.setText(b != null && b.valid() ? (b.voltEst || b.curEst ? "≈" : "")
+                + Fmt.power(b.watt()) : "--");
+        dualSelfTag.setText(a != null && a.method.length() > 0 ? a.method : "瞬时");
+        dualThirdTag.setText(b != null && b.method.length() > 0 ? b.method : "积分");
+        dualNote.setText(d.detail);
+    }
+
+    private void dualDetail() {
+        host.openSheet(new Sheet(host, "双引擎检测", "两套独立实现互相验证").body(new Sheet.Body() {
+            @Override
+            public void build(Sheet s) {
+                final Fusion.Dual d = dual;
+                GlassCard c = s.card(26, 16);
+                LinearLayout top = Ui.row(ctx);
+                top.addView(Ui.tv(ctx, d == null ? "待采样" : d.title, 15, Ui.SEMI, C.text));
+                top.addView(new View(ctx), Ui.lpw(1));
+                top.addView(s.pill(d == null ? "--" : "评分 " + d.score, C.accent));
+                c.addView(top);
+
+                TextView t = s.text(d == null
+                        ? "这一秒还没有凑齐两套引擎的读数。"
+                        : d.detail, 12, C.text2);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.topMargin = Ui.dp(7);
+                c.addView(t, lp);
+                c.addView(s.divider());
+                c.addView(s.infoRow("采纳功率", d != null && d.hasPower()
+                        ? Fmt.power(d.watt()) : "--"));
+                c.addView(s.infoRow("自研引擎", d != null && d.self != null && d.self.valid()
+                        ? Fmt.power(d.self.watt()) : "--"));
+                c.addView(s.infoRow("第三方引擎", d != null && d.third != null && d.third.valid()
+                        ? Fmt.power(d.third.watt()) : "--"));
+                c.addView(s.infoRow("功率差", d != null && d.powerDeltaPct >= 0
+                        ? "Δ" + d.powerDeltaPct + "%" : "--"));
+                s.add(c, 2);
+
+                GlassCard p1 = s.card(24, 16);
+                p1.addView(Ui.tv(ctx, "自研引擎", 13.5f, Ui.SEMI, C.accent));
+                TextView a = s.text("测量：瞬时电流 × 端电压。5Hz 实时流，负载一变立刻跟得上。"
+                        + "单位由「按两种单位各算一次功率、看哪个落在物理合理带」双向判定，"
+                        + "并记住这台机器的习惯。短处是瞬时量天生带抖动、怕单帧坏读。",
+                        12, C.text2);
+                LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                alp.topMargin = Ui.dp(6);
+                p1.addView(a, alp);
+                s.add(p1, 10);
+
+                GlassCard p2 = s.card(24, 16);
+                p2.addView(Ui.tv(ctx, "第三方引擎", 13.5f, Ui.SEMI, C.green));
+                TextView b = s.text("测量：电荷净流量。对系统电荷计数器做成对斜率的中位数回归，"
+                        + "算出这段时间的平均电流，再乘电压 —— 和瞬时采样完全解耦，"
+                        + "不受单帧毛刺、单位错位影响。短处是计数器一格 5 mAh 的机型要等窗口，"
+                        + "充放电切换那一下会有台阶。",
+                        12, C.text2);
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                blp.topMargin = Ui.dp(6);
+                p2.addView(b, blp);
+                s.add(p2, 10);
+
+                TextView note = s.text("两套引擎的误差来源几乎不重叠：一边怕坏帧，一边怕窗口。"
+                        + "差值 ≤15% 判为双源一致、取均值；15–40% 采纳自评更高的一路；"
+                        + "超过 40% 明确标分歧，不会把两个数悄悄平均成一个好看的数。",
+                        11.5f, C.text3);
+                s.add(note, 12);
+            }
+        }));
+    }
+
     // ------------------------------------------------------------- 多核验证
 
     private static final String[] VERIFY_NAMES = {"A 框架服务", "B 系统节点", "C 电荷积分", "D 短窗差分"};
@@ -228,7 +446,7 @@ public class DashboardPage extends Page {
         verifyCard = card(26, 16);
         verifyCard.blur(false);
         LinearLayout hr = Ui.row(ctx);
-        hr.addView(Ui.tv(ctx, "多核验证", 14, Ui.SEMI, C.text));
+        hr.addView(Ui.tv(ctx, "四路通道交叉", 14, Ui.SEMI, C.text));
         hr.addView(new View(ctx), Ui.lpw(1));
         verifyStatus = Ui.tv(ctx, "采样中", 10.5f, Ui.SEMI, C.text3);
         verifyStatus.setPadding(Ui.dp(9), Ui.dp(4), Ui.dp(9), Ui.dp(4));
@@ -695,18 +913,34 @@ public class DashboardPage extends Page {
                 ? "数据源：" + (Shell.mode() == Shell.Mode.ROOT ? "Root" : "Shizuku")
                 : "数据源：常规模式" + ((s.voltEst || s.curEst) ? " · 含估算" : ""));
 
-        if (s.powerMw == 0 && s.curUa == 0) {
+        // 1.3：先跑双引擎，主界面显示「交叉采纳」后的值，而不是单路自研结果
+        refreshDual(s);
+        Fusion.Dual d = dual;
+        boolean hasDual = Prefs.dualEngine() && d != null && d.hasPower();
+        int baseMw = hasDual ? d.finalPowerMw : s.powerMw;
+        boolean est = hasDual ? (d.finalVoltEst || d.finalCurEst) : (s.voltEst || s.curEst);
+        int baseVolt = hasDual && d.finalVoltMv > 0 ? d.finalVoltMv : s.voltMv;
+        boolean voltEst = hasDual && d.finalVoltMv > 0 ? d.finalVoltEst : s.voltEst;
+
+        if (baseMw == 0 && s.curUa == 0) {
             tvPower.setText("--");
         } else {
-            tvPower.setText((s.voltEst || s.curEst ? "≈" : "") + Fmt.power(s.watt()));
+            tvPower.setText((est ? "≈" : "") + Fmt.power(baseMw / 1000.0));
         }
-        tvVolt.setText((s.voltEst ? "≈" : "") + Fmt.volt(s.voltMv));
+        tvVolt.setText((voltEst ? "≈" : "") + Fmt.volt(baseVolt));
         tvTemp.setText(Fmt.temp(s.tempTenth));
-        // 实时流在跑的时候用最近 3 秒均值，读数比 4 秒快照更贴近"此刻"
+        // 实时流在跑的时候用最近 3 秒均值，读数比 4 秒快照更贴近"此刻"。
+        // 双引擎一致时与交叉采纳值再平均一次，既保留实时手感、又不脱离校验结果。
         float livePw = LiveStream.avgPowerMw(3000L);
-        if (livePw > 0) tvPower.setText(Fmt.power(livePw / 1000.0));
+        if (livePw > 0) {
+            int shown = (int) livePw;
+            if (hasDual && (d.verdict == Fusion.AGREE || d.verdict == Fusion.SELF_ONLY)) {
+                shown = (int) Math.round((baseMw + livePw) / 2.0);
+            }
+            tvPower.setText(Fmt.power(shown / 1000.0));
+        }
         // 1.2.4：充电时整机功率不可能只有几十毫瓦，这种小值来自坏电流/坏单位，宁可显示 -- 也不报错数
-        if (s.charging && s.powerMw < 50 && livePw < 50) tvPower.setText("--");
+        if (s.charging && baseMw < 50 && livePw < 50) tvPower.setText("--");
         long liveAt = LiveStream.lastTs();
         if (System.currentTimeMillis() - liveAt < 6000L) {
             int lv2 = LiveStream.lastVoltMv();

@@ -15,16 +15,24 @@ import android.widget.Switch;
 import android.widget.TextView;
 
 import com.batteryscope.app.C;
+import com.batteryscope.app.Fmt;
 import com.batteryscope.app.Prefs;
 import com.batteryscope.app.Ui;
 import com.batteryscope.app.core.Shell;
 import com.batteryscope.app.core.ShizukuBridge;
 import com.batteryscope.app.data.BatteryReader;
+import com.batteryscope.app.data.Snap;
+import com.batteryscope.app.engine.EngineHub;
+import com.batteryscope.app.engine.Fusion;
+import com.batteryscope.app.engine.Meter;
 
 public class SettingsPage extends Page {
 
     private LinearLayout actBox;
     private LinearLayout dataBox;
+    private LinearLayout engineBox;
+    private TextView enginePill, engineSelf, engineThird, engineSelfTag, engineThirdTag,
+            engineScore, engineNote;
 
     private static final String[] INTERVALS = {"1 秒", "5 秒", "10 秒", "1 分钟"};
     private static final int[] INTERVAL_SEC = {1, 5, 10, 60};
@@ -36,9 +44,78 @@ public class SettingsPage extends Page {
 
     @Override
     public void build() {
-        header("设置", "激活通道 · 采样 · 外观 · 数据");
+        header("设置", "双引擎检测 · 采样 · 外观 · 数据");
 
-        // ---------------- 激活
+        // ---------------- 双引擎状态（1.3 置顶：先告诉用户「现在是谁在测、准不准」）
+        GlassCard hero = card(28, 18);
+        hero.strong(true);
+        hero.blur(false);
+        LinearLayout hr = Ui.row(ctx);
+        hr.addView(Ui.tv(ctx, "检测引擎", 15, Ui.SEMI, C.text));
+        hr.addView(new View(ctx), Ui.lpw(1));
+        enginePill = Ui.tv(ctx, "待采样", 10.5f, Ui.SEMI, C.text3);
+        enginePill.setPadding(Ui.dp(9), Ui.dp(4), Ui.dp(9), Ui.dp(4));
+        enginePill.setBackground(Shapes.round(C.withAlpha(C.text3, 0.12f), 11));
+        hr.addView(enginePill);
+        hero.addView(hr);
+
+        LinearLayout cols = Ui.row(ctx);
+        cols.setPadding(0, Ui.dp(12), 0, 0);
+        LinearLayout c1 = Ui.column(ctx);
+        c1.addView(Ui.tv(ctx, "自研引擎", 11, Ui.REG, C.text3));
+        engineSelf = Ui.value(ctx, "--", 21);
+        c1.addView(engineSelf);
+        engineSelfTag = Ui.tv(ctx, "瞬时电流 × 端电压", 9.5f, Ui.REG, C.text3);
+        c1.addView(engineSelfTag);
+        cols.addView(c1, Ui.lpw(1));
+
+        LinearLayout c2 = Ui.column(ctx);
+        c2.setGravity(Gravity.END);
+        TextView l2 = Ui.tv(ctx, "第三方引擎", 11, Ui.REG, C.text3);
+        l2.setGravity(Gravity.END);
+        c2.addView(l2);
+        engineThird = Ui.value(ctx, "--", 21);
+        engineThird.setGravity(Gravity.END);
+        c2.addView(engineThird);
+        engineThirdTag = Ui.tv(ctx, "电荷净流量积分", 9.5f, Ui.REG, C.text3);
+        engineThirdTag.setGravity(Gravity.END);
+        c2.addView(engineThirdTag);
+        cols.addView(c2, Ui.lpw(1));
+        hero.addView(cols);
+
+        engineScore = Ui.tv(ctx, "一致性 --", 11.5f, Ui.SEMI, C.text3);
+        LinearLayout.LayoutParams eslp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        eslp.topMargin = Ui.dp(10);
+        hero.addView(engineScore, eslp);
+        engineNote = Ui.tv(ctx, "两套独立实现同时在测，差值就是可信度", 10.5f, Ui.REG, C.text3);
+        engineNote.setLineSpacing(Ui.dpf(3), 1f);
+        LinearLayout.LayoutParams enlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        enlp.topMargin = Ui.dp(3);
+        hero.addView(engineNote, enlp);
+        TextView emore = Ui.tv(ctx, "两套引擎怎么互相验证 ›", 11, Ui.SEMI, C.accent);
+        emore.setGravity(Gravity.END);
+        LinearLayout.LayoutParams emlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        emlp.topMargin = Ui.dp(8);
+        hero.addView(emore, emlp);
+        hero.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                engineSheet();
+            }
+        });
+        add(hero, 0);
+
+        // ---------------- 引擎开关
+        section("检测引擎", "两套独立实现 · 双向交叉");
+        GlassCard eng = card(26, 16);
+        engineBox = Ui.column(ctx);
+        eng.addView(engineBox);
+        add(eng, 0);
+
+        // ---------------- 激活通道
         section("数据通道", "只读命令");
         GlassCard act = card(26, 16);
         actBox = Ui.column(ctx);
@@ -49,12 +126,8 @@ public class SettingsPage extends Page {
         section("采样与外观", null);
         GlassCard app = card(26, 16);
 
-        LinearLayout ir = Ui.row(ctx);
-        ir.addView(Ui.tv(ctx, "采样间隔", 13, Ui.REG, C.text2));
-        View f1 = new View(ctx);
-        ir.addView(f1, Ui.lpw(1));
-        app.addView(ir);
-
+        app.addView(SettingRow.of(ctx, "采", C.accent, "采样间隔",
+                "改完立即重启采样服务，历史数据不受影响", null));
         Chips ic = new Chips(ctx);
         ic.setup(INTERVALS, intervalIndex(), new Chips.OnPick() {
             @Override
@@ -64,24 +137,18 @@ public class SettingsPage extends Page {
             }
         });
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(40));
-        ilp.topMargin = Ui.dp(8);
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(38));
+        ilp.topMargin = Ui.dp(2);
         app.addView(ic, ilp);
 
-        // 1.2.2：按需求移除「玻璃模糊强度」设置，改为固定强度（GlassCard/Backdrop 用常量），
-        // 界面不再暴露这一项，也不再写 blur 偏好。
         app.addView(divider());
 
-        LinearLayout tr = Ui.row(ctx);
-        tr.addView(Ui.tv(ctx, "主题", 13, Ui.REG, C.text2));
-        View f3 = new View(ctx);
-        tr.addView(f3, Ui.lpw(1));
-        app.addView(tr);
+        app.addView(SettingRow.of(ctx, "主", C.accentAlt, "主题",
+                "换肤从你点的位置圆形扩散，不重启界面", null));
         Chips tc = new Chips(ctx);
         tc.setup(THEMES, Prefs.themeMode() + 1, new Chips.OnPick() {
             @Override
             public void onPick(int index) {
-                // 1.1.3：把点击位置传给宿主，换肤改成从这一处圆形扩散
                 int[] xy = new int[2];
                 tc.getLocationInWindow(xy);
                 host.applyThemeMode(index - 1,
@@ -90,43 +157,12 @@ public class SettingsPage extends Page {
             }
         });
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(40));
-        tlp.topMargin = Ui.dp(8);
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(38));
+        tlp.topMargin = Ui.dp(2);
         app.addView(tc, tlp);
 
         app.addView(divider());
 
-        LinearLayout mr = Ui.row(ctx);
-        LinearLayout mc = Ui.column(ctx);
-        mc.addView(Ui.tv(ctx, "多核验证", 13, Ui.SEMI, C.text));
-        TextView msub = Ui.tv(ctx, "默认开启 · 框架 / 系统节点 / 电荷长窗 / 短窗差分四路独立互校，"
-                + "任两路吻合才判可信，单源会明确标注", 11.5f, Ui.REG, C.text3);
-        mc.addView(msub);
-        mr.addView(mc, Ui.lpw(1));
-        Switch msw = new Switch(ctx);
-        msw.setChecked(Prefs.multiCore());
-        msw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
-            @Override
-            public void onCheckedChanged(CompoundButton b, boolean v) {
-                Prefs.multiCore(v);
-                host.refreshDashboard();
-                android.widget.Toast.makeText(ctx, v
-                                ? "多核验证已开启：功率要至少两路吻合才算可信"
-                                : "多核验证已关闭：只显示单路原始读数",
-                        android.widget.Toast.LENGTH_SHORT).show();
-            }
-        });
-        mr.addView(msw);
-        app.addView(mr);
-
-        app.addView(divider());
-
-        LinearLayout or = Ui.row(ctx);
-        LinearLayout oc = Ui.column(ctx);
-        oc.addView(Ui.tv(ctx, "桌面悬浮监控", 13, Ui.SEMI, C.text));
-        TextView osub = Ui.tv(ctx, "在屏幕边缘显示电量 / 功率 / 温度胶囊", 11.5f, Ui.REG, C.text3);
-        oc.addView(osub);
-        or.addView(oc, Ui.lpw(1));
         Switch sw = new Switch(ctx);
         sw.setChecked(Prefs.overlay());
         sw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
@@ -135,23 +171,19 @@ public class SettingsPage extends Page {
                 host.setOverlay(v);
             }
         });
-        or.addView(sw);
-        app.addView(or);
+        app.addView(SettingRow.of(ctx, "浮", C.orange, "桌面悬浮监控",
+                "在屏幕边缘显示电量 / 功率 / 温度胶囊", sw));
 
         app.addView(divider());
 
-        LinearLayout wr = Ui.row(ctx);
-        LinearLayout wc = Ui.column(ctx);
-        wc.addView(Ui.tv(ctx, "桌面小组件 / 桌面图标", 13, Ui.SEMI, C.text));
-        TextView wsub = Ui.tv(ctx, "4×2 圆环，或一个随电量变的桌面图标", 11.5f, Ui.REG, C.text3);
-        wc.addView(wsub);
-        wr.addView(wc, Ui.lpw(1));
-        wr.addView(smallButton("放到桌面", true, new Runnable() {
-            @Override
-            public void run() {
-                host.widgetGuide();
-            }
-        }));
+        LinearLayout wr = SettingRow.of(ctx, "件", C.accentAlt, "桌面小组件 / 图标",
+                "4×2 圆环，或一个随电量变的桌面图标",
+                smallButton("放到桌面", true, new Runnable() {
+                    @Override
+                    public void run() {
+                        host.widgetGuide();
+                    }
+                }));
         wr.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -159,34 +191,30 @@ public class SettingsPage extends Page {
             }
         });
         app.addView(wr);
-        TextView wstat = Ui.tv(ctx, widgetState(), 11, Ui.REG,
+        TextView wstat = Ui.tv(ctx, widgetState(), 10.5f, Ui.REG,
                 com.batteryscope.app.svc.WidgetPush.count(ctx) > 0 ? C.green : C.text3);
         LinearLayout.LayoutParams wslp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        wslp.topMargin = Ui.dp(6);
+        wslp.topMargin = Ui.dp(1);
+        wslp.leftMargin = Ui.dp(41);
         app.addView(wstat, wslp);
 
         app.addView(divider());
 
-        LinearLayout ur = Ui.row(ctx);
-        LinearLayout uc = Ui.column(ctx);
-        uc.addView(Ui.tv(ctx, "使用情况访问权限", 13, Ui.SEMI, C.text));
-        TextView usub = Ui.tv(ctx, "用于识别前台应用，把耗电归到正在用的 App", 11.5f, Ui.REG, C.text3);
-        uc.addView(usub);
-        ur.addView(uc, Ui.lpw(1));
-        TextView ubtn = smallButton(BatteryReader.hasUsageAccess(ctx) ? "已授权" : "去授权", false,
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        host.openUsageAccess();
-                    }
-                });
-        ur.addView(ubtn);
+        LinearLayout ur = SettingRow.of(ctx, "权", C.green, "使用情况访问权限",
+                "用于识别前台应用，把耗电归到正在用的 App",
+                smallButton(BatteryReader.hasUsageAccess(ctx) ? "已授权" : "去授权", false,
+                        new Runnable() {
+                            @Override
+                            public void run() {
+                                host.openUsageAccess();
+                            }
+                        }));
         app.addView(ur);
-        add(app, 10);
+        add(app, 0);
 
         // ---------------- 数据
-        section("数据", null);
+        section("数据与导出", null);
         GlassCard dc = card(26, 16);
         dataBox = Ui.column(ctx);
         dc.addView(dataBox);
@@ -259,7 +287,7 @@ public class SettingsPage extends Page {
 
         TextView bakHint = Ui.tv(ctx, "备份把日/小时汇总、应用排行、组件占比与充电记录写成一份 JSON，"
                 + "同样存在「下载/电量检测导出/」；恢复会先清空现有聚合数据再整份导入，"
-                + "适合换机或清数据前留底（逐秒原始采样不备份，两天十几万行且信息已在日汇总里）。"
+                + "适合换机或清数据前留底（逐秒原始采样不备份）。"
                 + "「清空充电记录」只删充电历史，采样与应用排行不受影响",
                 11.5f, Ui.REG, C.text3);
         bakHint.setLineSpacing(Ui.dpf(3), 1f);
@@ -269,31 +297,14 @@ public class SettingsPage extends Page {
         dc.addView(bakHint, bhlp);
         add(dc, 0);
 
-        // ---------------- 口径说明
+        // ---------------- 口径说明（1.2 起术语集中到白话页，这里只留入口）
         section("统计口径", "大白话版");
-        GlassCard sc = card(24, 16);
-        TextView s1 = Ui.tv(ctx, "· 「今日损耗」怎么算：直接看电池自己的电量记账器掉了多少电，"
-                + "掉了多少就记多少；没有这个记账器的机型，改用「电流 × 时间」估出来，误差会大一些。\n"
-                + "· 实时功率：电压 × 电流。充电时算「进电池的功率」，放电时算「正在用掉的功率」。\n"
-                + "· 应用排行：系统每隔几秒记一次每个 App 用了多少电，我们把两次的差额攒起来，"
-                + "按天记账；1 / 7 / 15 / 30 天就是把对应天数的数加起来。\n"
-                + "· 屏幕 / 处理器 / 待机 / 无线：这四项直接抄系统的分项统计，不是我们自己算的。\n"
-                + "· 充电记录：插上电源开始记，拔掉就结束；如果一直插着超过 10 小时会截断，"
-                + "免得把睡觉时间都算成充电。\n"
-                + "· 容量健康度：满充容量 ÷ 设计容量，需要 Root 或 Shizuku 才读得到；"
-                + "三路核对结果在详情页「电池数据核对」里。\n"
-                + "· 全程只读，不改系统任何设置，也不上传任何数据。", 12, Ui.REG, C.text2);
-        s1.setLineSpacing(Ui.dpf(5), 1f);
-        sc.addView(s1);
-        add(sc, 0);
-
-        // 1.2：所有术语集中到一个白话页面，这里只放入口
         GlassCard gdc = card(24, 4);
         LinearLayout gdr = Ui.row(ctx);
         gdr.setPadding(Ui.dp(12), Ui.dp(12), Ui.dp(12), Ui.dp(12));
         LinearLayout gdcol = Ui.column(ctx);
         gdcol.addView(Ui.tv(ctx, "数据是怎么来的", 13.5f, Ui.SEMI, C.text));
-        gdcol.addView(Ui.tv(ctx, "多核验证、容量、健康度、循环次数，全部用大白话讲一遍",
+        gdcol.addView(Ui.tv(ctx, "双引擎、多核验证、容量、健康度、循环次数，全部用大白话讲一遍",
                 11, Ui.REG, C.text3));
         gdr.addView(gdcol, Ui.lpw(1));
         gdr.addView(Ui.tv(ctx, "›", 15, Ui.SEMI, C.accent));
@@ -310,7 +321,6 @@ public class SettingsPage extends Page {
         section("关于", null);
         GlassCard ac = card(24, 16);
 
-        // 1.1.3：GitHub 图标入口，点图标或整行都会跳到仓库
         LinearLayout gr = Ui.row(ctx);
         gr.setPadding(0, Ui.dp(2), 0, Ui.dp(12));
         GitHubIcon gi = new GitHubIcon(ctx);
@@ -374,13 +384,182 @@ public class SettingsPage extends Page {
         add(hc, 0);
 
         rebuildActivation();
+        rebuildEngine();
         rebuildData();
     }
 
     @Override
     public void onShow() {
         rebuildActivation();
+        rebuildEngine();
         rebuildData();
+    }
+
+    // ------------------------------------------------------------ 1.3 双引擎
+
+    private void rebuildEngine() {
+        if (engineBox == null) return;
+        clear(engineBox);
+
+        Switch dual = new Switch(ctx);
+        dual.setChecked(Prefs.dualEngine());
+        dual.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton b, boolean v) {
+                Prefs.dualEngine(v);
+                EngineHub.reset();
+                rebuildEngine();
+                host.refreshDashboard();
+                host.toast(v ? "双引擎已开启：自研 + 第三方两套独立实现交叉验证"
+                        : "第三方引擎已关闭，只保留自研引擎");
+            }
+        });
+        engineBox.addView(SettingRow.of(ctx, "双", C.green, "双引擎交叉检测",
+                "自研看瞬时电流，第三方看电荷净流量，两套独立实现互相印证", dual));
+        engineBox.addView(divider());
+
+        final TextView val = SettingRow.value(ctx, primaryLabel(Prefs.primaryEngine()));
+        val.setTextColor(C.accent);
+        LinearLayout pr = SettingRow.of(ctx, "主", C.accent, "主显示引擎",
+                "两路一致时按这里选；两路分歧时也优先采纳它", val);
+        pr.addView(SettingRow.arrow(ctx));
+        pr.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                int next = (Prefs.primaryEngine() + 1) % 3;
+                Prefs.primaryEngine(next);
+                val.setText(primaryLabel(next));
+                EngineHub.reset();
+                host.refreshDashboard();
+                host.toast("主显示引擎：" + primaryLabel(next));
+            }
+        });
+        engineBox.addView(pr);
+        engineBox.addView(divider());
+
+        Switch multi = new Switch(ctx);
+        multi.setChecked(Prefs.multiCore());
+        multi.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton b, boolean v) {
+                Prefs.multiCore(v);
+                host.refreshDashboard();
+                host.toast(v ? "四路通道互校已开启：至少两路吻合才算可信"
+                        : "已关闭，只显示单路原始读数");
+            }
+        });
+        engineBox.addView(SettingRow.of(ctx, "核", C.accentAlt, "四路通道互校",
+                "框架 / 节点 / 电荷长窗 / 短窗差分，四路再互校一层", multi));
+        engineBox.addView(divider());
+
+        TextView note = Ui.tv(ctx, "第三方引擎不调用 Root / Shizuku，只读系统电荷计数器，"
+                + "因此在常规模式下也能参与验证；它需要 45 秒以上窗口才出数，刚打开应用会显示「等待电荷窗口」。",
+                11, Ui.REG, C.text3);
+        note.setLineSpacing(Ui.dpf(3), 1f);
+        engineBox.addView(note);
+
+        refreshEngineHero();
+    }
+
+    private void refreshEngineHero() {
+        if (enginePill == null) return;
+        Snap s = BatteryReader.latest(12000L);
+        if (s == null) {
+            try {
+                s = reader.read(false);
+            } catch (Throwable ignored) {
+            }
+        }
+        Fusion.Dual d = s == null ? null : EngineHub.dual(ctx, s);
+        int color;
+        if (!Prefs.dualEngine()) {
+            color = C.text3;
+            enginePill.setText("仅自研引擎");
+        } else if (d == null || !d.hasPower()) {
+            color = C.text3;
+            enginePill.setText(d == null ? "待采样" : d.title);
+        } else {
+            switch (d.verdict) {
+                case Fusion.AGREE:
+                    color = C.green;
+                    break;
+                case Fusion.MINOR:
+                    color = C.orange;
+                    break;
+                case Fusion.CLASH:
+                    color = C.red;
+                    break;
+                case Fusion.SELF_ONLY:
+                case Fusion.THIRD_ONLY:
+                    color = C.orange;
+                    break;
+                default:
+                    color = C.text3;
+            }
+            enginePill.setText(d.title);
+        }
+        enginePill.setTextColor(color);
+        enginePill.setBackground(Shapes.round(C.withAlpha(color, C.dark ? 0.20f : 0.12f), 11));
+
+        Meter a = d == null ? null : d.self;
+        Meter b = d == null ? null : d.third;
+        engineSelf.setText(a != null && a.valid() ? Fmt.power(a.watt()) : "--");
+        engineThird.setText(!Prefs.dualEngine() ? "已关闭"
+                : (b != null && b.valid() ? Fmt.power(b.watt()) : "--"));
+        engineSelfTag.setText(a != null && a.method.length() > 0 ? a.method : "瞬时电流 × 端电压");
+        engineThirdTag.setText(b != null && b.method.length() > 0 ? b.method : "电荷净流量积分");
+        if (d == null) {
+            engineScore.setText("一致性 --");
+        } else if (d.powerDeltaPct >= 0) {
+            engineScore.setText("一致性 Δ" + d.powerDeltaPct + "% · 评分 " + d.score
+                    + " · 采纳 " + (d.takenFrom == 0 ? "自研"
+                    : (d.takenFrom == 1 ? "第三方" : "两路均值")));
+            engineScore.setTextColor(d.verdict == Fusion.AGREE ? C.green
+                    : (d.verdict == Fusion.MINOR ? C.orange : C.red));
+        } else {
+            engineScore.setText("单源 · 未交叉验证");
+            engineScore.setTextColor(C.orange);
+        }
+        engineNote.setText(d == null ? "两套独立实现同时在测，差值就是可信度" : d.detail);
+    }
+
+    private static String primaryLabel(int v) {
+        if (v == 1) return "自研优先";
+        if (v == 2) return "第三方优先";
+        return "自动（按评分）";
+    }
+
+    private void engineSheet() {
+        refreshEngineHero();
+        host.openSheet(new Sheet(host, "检测引擎", "自研 + 第三方 · 双重交叉").body(new Sheet.Body() {
+            @Override
+            public void build(Sheet s) {
+                Fusion.Dual d = EngineHub.last();
+                GlassCard c = s.card(26, 16);
+                LinearLayout top = Ui.row(ctx);
+                top.addView(Ui.tv(ctx, d == null ? "待采样" : d.title, 15, Ui.SEMI, C.text));
+                top.addView(new View(ctx), Ui.lpw(1));
+                top.addView(s.pill(d == null ? "--" : "评分 " + d.score, C.accent));
+                c.addView(top);
+                c.addView(s.infoRow("自研引擎", d != null && d.self != null && d.self.valid()
+                        ? Fmt.power(d.self.watt()) : "--"));
+                c.addView(s.infoRow("第三方引擎", d != null && d.third != null && d.third.valid()
+                        ? Fmt.power(d.third.watt()) : "--"));
+                c.addView(s.infoRow("功率差", d != null && d.powerDeltaPct >= 0
+                        ? "Δ" + d.powerDeltaPct + "%" : "--"));
+                c.addView(s.infoRow("当前主显示", primaryLabel(Prefs.primaryEngine())));
+                s.add(c, 2);
+
+                TextView a = s.text("自研引擎：瞬时电流 × 端电压，5Hz 实时流，单位按物理合理带双向判定。"
+                        + "快的代价是怕坏帧。\n\n"
+                        + "第三方引擎：只看系统电荷计数器的净流量，做成对斜率的中位数回归，"
+                        + "和瞬时采样完全解耦。稳的代价是要等 45 秒以上的窗口。\n\n"
+                        + "两套的误差来源几乎不重叠：一边怕坏帧，一边怕窗口。"
+                        + "差值 ≤15% 判双源一致、取均值；15–40% 采纳自评更高的一路；"
+                        + "超过 40% 明确标分歧，不把两个数悄悄平均掉。", 12, C.text2);
+                s.add(a, 10);
+            }
+        }));
     }
 
     private int intervalIndex() {

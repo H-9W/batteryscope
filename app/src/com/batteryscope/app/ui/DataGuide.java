@@ -52,6 +52,24 @@ public final class DataGuide {
         badges.addView(quickRow(host, C.orange, "D", "看电量仓掉得多快（1–1.5 分钟）", "反应快，容易被充电脉冲带偏"));
         s.add(badges, 10);
 
+        // ---------------------------------------------------------- 双引擎（1.3）
+        s.section("双引擎是什么", "两套独立实现 · 双向交叉");
+        GlassCard dual = s.card(26, 16);
+        dual.addView(quickRow(host, C.accent, "自研", "瞬时电流 × 端电压",
+                "5Hz 实时流，负载一变立刻跟上；怕单帧坏读"));
+        dual.addView(quickRow(host, C.green, "第三方", "电荷净流量积分",
+                "对系统电荷计数器做成对斜率的中位数回归，和瞬时采样完全解耦；要等 45 秒以上窗口"));
+        TextView dualTxt = s.text("两套实现的误差来源几乎不重叠：一边怕坏帧，一边怕窗口。"
+                + "差值 ≤15% 判「双源一致」取均值；15–40% 找出错较少的那一路；"
+                + "超过 40% 明确标「两路分歧」，并写明常见原因，不把两个数悄悄平均掉。"
+                + "第三方引擎不碰 Root / Shizuku，常规模式下也能参与验证。",
+                11.5f, C.text2);
+        LinearLayout.LayoutParams dualLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dualLp.topMargin = Ui.dp(7);
+        dual.addView(dualTxt, dualLp);
+        s.add(dual, 8);
+
         // ---------------------------------------------------------- 每一路
         s.section("四路分别是什么", "从哪来 · 强在哪 · 弱在哪");
         s.add(srcCard(host, s, C.accent, "A 框架服务",
@@ -139,7 +157,7 @@ public final class DataGuide {
                 + "应用里所有口径都以这一页为准。", 11, C.text3));
         s.add(foot, 10);
 
-        s.pairActions("回概览看多核验证", new Runnable() {
+        s.pairActions("回概览看双引擎", new Runnable() {
             @Override
             public void run() {
                 s.close();

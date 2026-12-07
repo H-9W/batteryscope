@@ -110,9 +110,15 @@ public class RankingPage extends Page {
 
         List<Repo.DayBar> bars = repo.bars(days);
         double total = repo.sumMah(bars);
+        // 1.3：拿上一周期做对比，只有「今天比昨天多还是少」才有判断价值
+        List<Repo.DayBar> wide = repo.bars(days * 2);
+        double prevTotal = -1;
+        if (wide.size() >= days * 2) {
+            double p = 0;
+            for (int i = 0; i < days; i++) p += wide.get(i).mah;
+            prevTotal = p;
+        }
         Map<String, Double> comps = repo.compTotals(days);
-        // 1.2.4：没有 Root / Shizuku 时，用「使用情况访问」按前台时长分摊实测总损耗，
-        // 分摊总和 == 总损耗，账目对得上；有 batterystats 时仍优先用 UID 级真值。
         boolean baseMode = !Shell.active();
         List<Repo.AppDrain> drains;
         if (baseMode) {
@@ -132,8 +138,6 @@ public class RankingPage extends Page {
             }
             items.add(new Item(d, info));
         }
-        // 常规模式没有 batterystats 组件拆分，旧的拆分值会和当前总损耗对不上；
-        // 用亮屏时长估一个屏幕功耗，其余整体归入「其他」，保证图例合计 == 总损耗。
         if (baseMode) {
             comps = new java.util.HashMap<>();
             double ratio = BaseUsage.screenOnRatio(ctx, days);
@@ -144,9 +148,7 @@ public class RankingPage extends Page {
             }
         }
 
-        String sig = signature(total, comps, items);
-        // 只有用户主动切换（dirty）或首次进入才播放入场动画；
-        // 数据自己刷新时就地更新数字，不再每秒让整列重新"跳"一遍
+        String sig = signature(total, comps, items) + "|" + Math.round(prevTotal);
         boolean animate = dirty || lastSig == null;
         if (!dirty && sig.equals(lastSig)) {
             lastBuild = now;
@@ -158,26 +160,40 @@ public class RankingPage extends Page {
 
         clear(body);
 
-        // ---------------- 汇总卡
+        // ---------------- 汇总英雄卡（1.3 重排：总量 → 对比 → 构成）
         GlassCard sum = card(28, 18);
         sum.strong(true);
+        sum.blur(false);
         LinearLayout head = Ui.row(ctx);
         LinearLayout left = Ui.column(ctx);
-        left.addView(Ui.tv(ctx, "总损耗", 12, Ui.REG, C.text3));
-        TextView tvTotal = Ui.value(ctx, Fmt.mah(total), 32);
+        left.addView(Ui.tv(ctx, "总损耗", 11.5f, Ui.REG, C.text3));
+        TextView tvTotal = Ui.value(ctx, Fmt.mah(total), 33);
         left.addView(tvTotal);
         head.addView(left, Ui.lpw(1));
 
         LinearLayout right = Ui.column(ctx);
         right.setGravity(Gravity.END);
-        TextView daysTxt = Ui.tv(ctx, days == 1 ? "今日" : "近 " + days + " 天", 13, Ui.SEMI, C.text);
-        daysTxt.setGravity(Gravity.END);
-        right.addView(daysTxt);
-        TextView avg = Ui.tv(ctx, "日均 " + Fmt.mah(total / Math.max(1, days)), 11.5f, Ui.REG, C.text3);
+        TextView period = Ui.tv(ctx, days == 1 ? "今日" : days + " 天", 12, Ui.SEMI, C.accent);
+        period.setGravity(Gravity.END);
+        period.setPadding(Ui.dp(9), Ui.dp(4), Ui.dp(9), Ui.dp(4));
+        period.setBackground(Shapes.round(C.withAlpha(C.accent, C.dark ? 0.20f : 0.10f), 11));
+        right.addView(period);
+        TextView avg = Ui.tv(ctx, "日均 " + Fmt.mah(total / Math.max(1, days)), 11, Ui.REG, C.text3);
         avg.setGravity(Gravity.END);
-        right.addView(avg);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        alp.topMargin = Ui.dp(4);
+        right.addView(avg, alp);
         head.addView(right);
         sum.addView(head);
+
+        // 较上期：涨了用橙、降了用绿，一眼能看懂趋势
+        TextView delta = Ui.tv(ctx, deltaText(total, prevTotal), 11.5f, Ui.SEMI,
+                deltaColor(total, prevTotal));
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlp.topMargin = Ui.dp(8);
+        sum.addView(delta, dlp);
 
         double scrn = nz(comps.get("scrn"));
         double cpu = nz(comps.get("cpu"));
@@ -187,7 +203,7 @@ public class RankingPage extends Page {
 
         StackBar stack = new StackBar(ctx);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(8));
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(9));
         slp.topMargin = Ui.dp(14);
         sum.addView(stack, slp);
         stack.set(new double[]{scrn, cpu, idle, net, other},
@@ -199,45 +215,51 @@ public class RankingPage extends Page {
                         C.withAlpha(C.text3, 0.5f)
                 }, animate, 40);
 
-        LinearLayout legendTop = Ui.row(ctx);
-        legendTop.setPadding(0, Ui.dp(11), 0, 0);
-        LinearLayout legendBottom = Ui.row(ctx);
-        legendBottom.setPadding(0, Ui.dp(7), 0, 0);
-        legendTop.addView(legend("屏幕", scrn, C.accent), Ui.lpw(1));
-        legendTop.addView(legend("处理器", cpu, C.mix(C.accent, C.accentAlt, 0.6f)), Ui.lpw(1));
-        legendBottom.addView(legend("待机", idle, C.green), Ui.lpw(1));
-        legendBottom.addView(legend("无线", net, C.orange), Ui.lpw(1));
-        LinearLayout legendLast = Ui.row(ctx);
-        legendLast.setPadding(0, Ui.dp(7), 0, 0);
-        legendLast.addView(legend("其他", other, C.withAlpha(C.text3, 0.5f)), Ui.lpw(1));
-        legendLast.addView(new View(ctx), Ui.lpw(1));
-        sum.addView(legendTop);
-        sum.addView(legendBottom);
-        sum.addView(legendLast);
-        bodyAdd(sum, 12);
+        LinearLayout l1 = Ui.row(ctx);
+        l1.setPadding(0, Ui.dp(12), 0, 0);
+        l1.addView(legend("屏幕", scrn, C.accent), Ui.lpw(1));
+        l1.addView(legend("处理器", cpu, C.mix(C.accent, C.accentAlt, 0.6f)), Ui.lpw(1));
+        l1.addView(legend("待机", idle, C.green), Ui.lpw(1));
+        sum.addView(l1);
+
+        LinearLayout l2 = Ui.row(ctx);
+        l2.setPadding(0, Ui.dp(9), 0, 0);
+        l2.addView(legend("无线", net, C.orange), Ui.lpw(1));
+        l2.addView(legend("其他", other, C.withAlpha(C.text3, 0.5f)), Ui.lpw(1));
+        l2.addView(legend("合计", total, C.text3), Ui.lpw(1));
+        sum.addView(l2);
+        bodyAdd(sum, 10);
 
         if (animate) animateTotal(tvTotal, total);
 
         if (items.isEmpty()) {
             bodyAdd(emptyCard(), 12);
         } else {
-            bodyAdd(filterRow(items), 12);
+            bodyAdd(filterRow(items), 10);
             List<Item> shown = filtered(items);
-            if (top) shown = shown.size() > 10 ? shown.subList(0, 10) : shown;
-            else shown = shown.size() > 10 ? shown.subList(0, 10) : shown;
+            if (shown.size() > 10) shown = shown.subList(0, 10);
+
+            // 1.3：前三名单独做「领奖台」，其余从第 4 名开始列表；最少损耗方向不做领奖台
+            int startRank = 1;
+            List<Item> listPart = shown;
+            if (top && shown.size() >= 4) {
+                bodyAdd(podium(shown, total, animate), 10);
+                startRank = 4;
+                listPart = shown.subList(3, shown.size());
+            }
 
             GlassCard listCard = card(26, 14);
             listCard.blur(false);
-            listCard.addView(listHeader(shown.size(), items.size(),
-                    shown.isEmpty() ? null : shown.get(0), total));
+            listCard.addView(listHeader(listPart.size(), items.size(),
+                    listPart.isEmpty() ? null : listPart.get(0), total, startRank));
 
             double max = 0;
             for (Item it : shown) max = Math.max(max, it.d.mah);
-            int rank = 1;
-            for (int i = 0; i < shown.size(); i++) {
-                Item it = shown.get(i);
+            int rank = startRank;
+            for (int i = 0; i < listPart.size(); i++) {
+                Item it = listPart.get(i);
                 listCard.addView(rankRow(rank, it, max, total, animate, i * 45));
-                if (i < shown.size() - 1) listCard.addView(listDivider());
+                if (i < listPart.size() - 1) listCard.addView(listDivider());
                 rank++;
             }
             bodyAdd(listCard, 10);
@@ -254,6 +276,90 @@ public class RankingPage extends Page {
                 11.5f, Ui.REG, C.text3);
         note.setLineSpacing(Ui.dpf(4), 1f);
         bodyAdd(note, 12);
+    }
+
+    /** 较上期：同长度窗口对比，降了绿、涨了橙、没有上期数据就如实写 -- */
+    private String deltaText(double total, double prev) {
+        if (prev <= 0) return "较上期 --  ·  还没有上一周期的数据";
+        double pct = (total - prev) / prev * 100.0;
+        String arrow = pct <= 0 ? "↓" : "↑";
+        return "较上期 " + arrow + String.format(java.util.Locale.US, "%.0f%%", Math.abs(pct))
+                + "  ·  上期 " + Fmt.mah(prev);
+    }
+
+    private int deltaColor(double total, double prev) {
+        if (prev <= 0) return C.text3;
+        return total <= prev ? C.green : C.orange;
+    }
+
+    /** 前三名领奖台：名次奖章 + 图标 + 名称 + 占比，点一下进单应用明细 */
+    private LinearLayout podium(List<Item> shown, double total, boolean animate) {
+        GlassCard card = card(26, 16);
+        card.blur(false);
+        LinearLayout head = Ui.row(ctx);
+        head.addView(Ui.tv(ctx, "前三名", 13.5f, Ui.SEMI, C.text));
+        head.addView(new View(ctx), Ui.lpw(1));
+        head.addView(Ui.tv(ctx, "点应用看 30 天趋势", 10, Ui.REG, C.text3));
+        card.addView(head);
+
+        LinearLayout row = Ui.row(ctx);
+        row.setPadding(0, Ui.dp(10), 0, 0);
+        int[] medal = {C.orange, C.text3, C.mix(C.orange, C.text3, 0.55f)};
+        for (int i = 0; i < 3 && i < shown.size(); i++) {
+            final Item it = shown.get(i);
+            LinearLayout col = Ui.column(ctx);
+            col.setGravity(Gravity.CENTER_HORIZONTAL);
+            col.setPadding(Ui.dp(4), Ui.dp(4), Ui.dp(4), Ui.dp(4));
+
+            TextView rank = Ui.tv(ctx, String.valueOf(i + 1), 10.5f, Ui.SEMI, 0xFFFFFFFF);
+            rank.setGravity(Gravity.CENTER);
+            rank.setBackground(Shapes.round(medal[i], 12));
+            col.addView(rank, new LinearLayout.LayoutParams(Ui.dp(24), Ui.dp(24)));
+
+            ImageView icon = new ImageView(ctx);
+            icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            IconLoader.into(icon, it.d.uid, it.d.pkg, Ui.dp(40));
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(Ui.dp(40), Ui.dp(40));
+            ilp.topMargin = Ui.dp(7);
+            col.addView(icon, ilp);
+
+            TextView name = Ui.tv(ctx, it.info.label, 12, Ui.SEMI, C.text);
+            name.setMaxLines(1);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            name.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            nlp.topMargin = Ui.dp(5);
+            col.addView(name, nlp);
+
+            TextView mah = Ui.tv(ctx, Fmt.mah(it.d.mah), 11.5f, Ui.SEMI,
+                    i == 0 ? C.orange : C.text2);
+            mah.setGravity(Gravity.CENTER);
+            col.addView(mah);
+
+            TextView share = Ui.tv(ctx, shareText(it.d.mah, total), 10, Ui.REG, C.text3);
+            share.setGravity(Gravity.CENTER);
+            col.addView(share);
+
+            col.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    appDetail(it, total);
+                }
+            });
+            row.addView(col, Ui.lpw(1f));
+            if (animate) {
+                col.setAlpha(0f);
+                col.setTranslationY(Ui.dpf(8));
+                col.animate().alpha(1f).translationY(0f)
+                        .setStartDelay(90 + i * 70)
+                        .setDuration(260)
+                        .setInterpolator(new DecelerateInterpolator(1.4f))
+                        .start();
+            }
+        }
+        card.addView(row);
+        return card;
     }
 
     // ---------------------------------------------------------------- 汇总
@@ -341,11 +447,12 @@ public class RankingPage extends Page {
 
     // ---------------------------------------------------------------- 列表
 
-    private LinearLayout listHeader(int shown, int all, Item first, double total) {
+    private LinearLayout listHeader(int shown, int all, Item first, double total, int startRank) {
         LinearLayout box = Ui.column(ctx);
         LinearLayout r = Ui.row(ctx);
         r.setPadding(0, 0, 0, Ui.dp(4));
-        r.addView(Ui.tv(ctx, "应用与系统", 14, Ui.SEMI, C.text));
+        r.addView(Ui.tv(ctx, startRank > 1 ? "第 " + startRank + " 名起" : "应用与系统",
+                14, Ui.SEMI, C.text));
         r.addView(new View(ctx), Ui.lpw(1));
         r.addView(Ui.tv(ctx, shown == all ? "共 " + all + " 项" : "显示 " + shown + " / " + all,
                 11.5f, Ui.REG, C.text3));

@@ -228,6 +228,9 @@ public class BatteryReader {
             s.plugged = it.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
             s.plug = it.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
             s.tech = it.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY);
+            // 1.3：原样留存系统广播口径，第三方引擎要拿它独立复算，不能吃我们加工过的值
+            s.bcastVoltMv = s.voltMv;
+            s.bcastTempTenth = s.tempTenth;
         }
         s.charging = s.status == BatteryManager.BATTERY_STATUS_CHARGING
                 || s.status == BatteryManager.BATTERY_STATUS_FULL;
@@ -249,6 +252,7 @@ public class BatteryReader {
                     if (avg != Integer.MIN_VALUE) cur = avg;
                 }
                 if (cur != Integer.MIN_VALUE) {
+                    s.bcastCurRaw = cur;
                     // 1.2.6：单位交给 Units 双向物理校验。
                     // 1.2.3–1.2.5 的「充电态 + 小于 20000 就当 mA」在待机 8 mA 时会放大成 8 A（≈30 W 假高），
                     // 放电态又完全不换算（-150 mA 当 150 µA = 0.15 mA 假低），两个方向都错。
