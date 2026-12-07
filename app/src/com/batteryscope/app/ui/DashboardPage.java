@@ -32,7 +32,7 @@ public class DashboardPage extends Page {
     private String tvStateSignature = "";
     private TextView tvPower, tvVolt, tvTemp, tvCur;
     private TextView tvMah, tvPct, tvRate, emptyHint, tvCompare;
-    private TextView tvScrn, tvIdle, tvCpu;
+    private TextView tvScrn, tvIdle, tvCpu, tvDayEta;
     private BarChart mini;
     private LinearLayout rankBox;
     private LinearLayout sourceBox;
@@ -160,6 +160,13 @@ public class DashboardPage extends Page {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         cmpLp.topMargin = Ui.dp(9);
         today.addView(tvCompare, cmpLp);
+
+        // 1.3.3：按今天自己的速率，把「剩下的电还能撑多久」算给用户看
+        tvDayEta = Ui.tv(ctx, "按今日速率推算：--", 11.5f, Ui.REG, C.text2);
+        LinearLayout.LayoutParams etaLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        etaLp.topMargin = Ui.dp(4);
+        today.addView(tvDayEta, etaLp);
 
         today.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -1116,6 +1123,20 @@ public class DashboardPage extends Page {
         double hours = spanMs / 3600_000.0;
         double ratePct = today.mah / 40.0 / Math.max(0.2, hours);
         tvRate.setText(String.format(java.util.Locale.US, "%.1f %%/h", ratePct));
+
+        // 1.3.3：今日速率换算剩余可用时间；速率太小（刚开机/待机）就不硬算
+        try {
+            Snap now = BatteryReader.latest(9000L);
+            int lv = now == null ? lastLevel : (int) Math.round(now.levelPct());
+            if (ratePct >= 0.15 && lv > 0 && lv < 100) {
+                long ms = (long) (lv / ratePct * 3600_000.0);
+                set(tvDayEta, "按今日速率 " + String.format(java.util.Locale.US, "%.1f %%/h", ratePct)
+                        + " 推算，剩余 " + lv + "% 约还能用 " + shortDur(ms) + "（估个大概）");
+            } else {
+                set(tvDayEta, "按今日速率推算：今日放电还太少，等攒够数据再算");
+            }
+        } catch (Throwable ignored) {
+        }
 
         float[] bars = new float[24];
         for (int i = 0; i < 24; i++) bars[i] = (float) today.hours[i];

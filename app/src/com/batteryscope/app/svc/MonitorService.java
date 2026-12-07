@@ -196,7 +196,8 @@ public class MonitorService extends Service {
                     + "　温度 " + Fmt.temp(s.tempTenth)
                     + "\n电流 " + Fmt.current(s.curUa)
                     + "　数据源 " + source
-                    + "\n采样间隔 " + Prefs.interval() + " 秒 · 前台服务常驻中";
+                    + "\n" + etaLine(s)
+                    + " · 采样间隔 " + Prefs.interval() + " 秒 · 前台服务常驻中";
 
             b.setSmallIcon(R.drawable.ic_notify)
                     .setContentTitle(state + " · 电量检测系统")
@@ -214,6 +215,38 @@ public class MonitorService extends Service {
 
     public static Snap lastSnap() {
         return null;
+    }
+
+    /**
+     * 1.3.3：通知栏里的「还剩多久」。
+     *
+     * <p>口径和首页表盘一致：充电用「满充容量 − 库仑计数 ÷ 电流」，放电用「库仑计数 ÷ 电流」，
+     * 电流取绝对值（这台机型瞬时电流会正负跳）。读不到计数器、或电流太小 / 时间离谱时返回空串，
+     * 宁可不写，也不给一个天文数字。</p>
+     */
+    private static String etaLine(Snap s) {
+        try {
+            if (s.status == android.os.BatteryManager.BATTERY_STATUS_FULL) return "已充满";
+            int pct = (int) Math.round(s.levelPct());
+            double iua = Math.abs(s.curUa);
+            if (iua < 500) return "剩余时间待定";
+            if (s.charging) {
+                double full = s.fullUah;
+                if (full <= 0 && s.ccUah > 0 && pct >= 5) full = s.ccUah * 100.0 / pct;
+                if (full <= 0 || s.ccUah <= 0) return "剩余时间待定";
+                double rest = full - s.ccUah;
+                if (rest < 1) return "剩余时间待定";
+                long ms = (long) (rest / iua * 3600_000L);
+                if (ms > 30L * 3600_000L) return "剩余时间待定";
+                return "预计 " + Fmt.dur(ms) + "后充满";
+            }
+            if (s.ccUah <= 0) return "剩余时间待定";
+            long ms = (long) (s.ccUah / iua * 3600_000L);
+            if (ms <= 0 || ms > 200L * 3600_000L) return "剩余时间待定";
+            return "预计还能用 " + Fmt.dur(ms);
+        } catch (Throwable t) {
+            return "剩余时间待定";
+        }
     }
 
     @Override

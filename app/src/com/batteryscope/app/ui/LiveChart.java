@@ -45,7 +45,21 @@ public class LiveChart extends View {
     private int metric = 0;                 // 0 功率 1 电流 2 电压
     private int color = C.accent;
     private int count = 0;
+    private int lastIdx = 0;                // 本帧最后一个落在窗口内的样本下标
     private long lastDataAt = 0;
+    // 1.3.3：按住图表往回看（手指往右拖 = 看更早），松手 3 秒自动回到实时
+    private long panMs = 0;
+    private boolean dragging = false;
+    private float downX = 0f;
+    private float plotWCache = 1f;
+    private final Runnable backToLive = new Runnable() {
+        public void run() {
+            if (!dragging && panMs > 0) {
+                panMs = 0;
+                invalidate();
+            }
+        }
+    };
 
     private float hiS = 1f;
     private float loS = 0f;
@@ -164,21 +178,27 @@ public class LiveChart extends View {
         count = LiveStream.fill(vals, tss, metric);
         if (count > 0) lastDataAt = tss[count - 1];
 
-        long t0 = now - WINDOW_MS;
+        // panMs 是「往回看了多久」：0 = 实时；拖动时窗口整体左移，右侧留出空档
+        long end = now - panMs;
+        long t0 = end - WINDOW_MS;
         int first = 0;
         while (first < count && tss[first] < t0) first++;
-        int n = count - first;
+        int last = count;
+        while (last > first && tss[last - 1] > end) last--;
+        int n = last - first;
         if (n < 2) {
             drawAxes(c, padL, padR, padT, padB, w, h, Float.NaN, Float.NaN);
             drawHint(c, w, h, count == 0 ? "正在建立实时数据流…" : "等待波形…");
             return;
         }
+        lastIdx = last;
+        plotWCache = plotW;
 
         // 自适应上下限：上限被尖峰抬高后缓慢回落；电压保留纹波，不强行从 0 起
         float vmax = 0.0001f;
         float vmin = Float.MAX_VALUE;
         double sum = 0;
-        for (int i = first; i < count; i++) {
+        for (int i = first; i < last; i++) {
             vmax = Math.max(vmax, vals[i]);
             vmin = Math.min(vmin, vals[i]);
             sum += vals[i];
@@ -189,7 +209,7 @@ public class LiveChart extends View {
         float med = avg;
         if (n >= 10) {
             int m = 0;
-            for (int i = first; i < count; i++) {
+            for (int i = first; i < last; i++) {
                 if (vals[i] > 0) sortBuf[m++] = vals[i];
             }
             if (m >= 10) {
@@ -225,8 +245,8 @@ public class LiveChart extends View {
         scaleAt = now;
         if (hiS - loS < 0.0001f) hiS = loS + 1f;
 
-        float span = (float) (now - t0);
-        for (int i = first; i < count; i++) {
+        float span = (float) (end - t0);
+        for (int i = first; i < last; i++) {
             float x = padL + plotW * ((tss[i] - t0) / span);
             px[i] = x < padL ? padL : x;
             float f = (Math.min(vals[i], cap * 1.02f) - loS) / (hiS - loS);
@@ -235,8 +255,8 @@ public class LiveChart extends View {
 
         drawAxes(c, padL, padR, padT, padB, w, h, hiS, loS);
 
-        buildPath(first);
-        buildArea(first, padT + plotH, avg);
+        buildPath(first, last);
+        buildArea(first, last, padT + plotH);
 
         if (shaderW != w || shaderH != h || fillShader == null) {
             shaderW = w;
@@ -266,28 +286,44 @@ public class LiveChart extends View {
         }
 
         // 直播点：呼吸感来自时间而不是随机数，静止时也会轻微起伏
-        float headX = px[count - 1];
-        float headY = py[count - 1];
-        if (now - lastDataAt <= HEAD_MS) {
+        int headIdx = last - 1;
+        float headX = px[headIdx];
+        float headY = py[headIdx];
+        if (panMs <= 0 && now - lastDataAt <= HEAD_MS) {
             headX = Math.min(w - padR, padL + plotW * ((lastDataAt - t0) / span));
-            headX = Math.max(headX, px[count - 1]);
-            headY = py[count - 1];
+            headX = Math.max(headX, px[headIdx]);
+            headY = py[headIdx];
         }
-        float phase = (now % 1600L) / 1600f;
-        float pulse = 0.5f + 0.5f * (float) Math.sin(phase * 2f * (float) Math.PI);
-        haloP.setColor(C.withAlpha(color, 0.10f + 0.14f * pulse));
-        c.drawCircle(headX, headY, Ui.dpf(5.2f + 4.2f * pulse), haloP);
-        haloP.setColor(C.withAlpha(color, 0.55f));
-        c.drawCircle(headX, headY, Ui.dpf(4.4f), haloP);
-        dotP.setColor(C.mix(color, 0xFFFFFFFF, 0.65f));
-        c.drawCircle(headX, headY, Ui.dpf(2.4f), dotP);
+        if (panMs > 0) {
+            // 回看模式：不呼吸，画一根竖向游标 + 读数，并提示怎么回到实时
+            float cx2 = px[headIdx];
+            axisP.setColor(C.withAlpha(color, 0.55f));
+            c.drawLine(cx2, padT, cx2, padT + plotH, gridDash);
+            haloP.setColor(C.withAlpha(color, 0.55f));
+            c.drawCircle(headX, headY, Ui.dpf(4.4f), haloP);
+            dotP.setColor(C.mix(color, 0xFFFFFFFF, 0.65f));
+            c.drawCircle(headX, headY, Ui.dpf(2.4f), dotP);
+            axisP.setTextAlign(Paint.Align.CENTER);
+            axisP.setColor(C.withAlpha(C.text2, 0.9f));
+            c.drawText("回看 −" + shortAgo(panMs) + " · 松手 3 秒回到实时",
+                    padL + plotW / 2f, padT + Ui.dpf(12), axisP);
+        } else {
+            float phase = (now % 1600L) / 1600f;
+            float pulse = 0.5f + 0.5f * (float) Math.sin(phase * 2f * (float) Math.PI);
+            haloP.setColor(C.withAlpha(color, 0.10f + 0.14f * pulse));
+            c.drawCircle(headX, headY, Ui.dpf(5.2f + 4.2f * pulse), haloP);
+            haloP.setColor(C.withAlpha(color, 0.55f));
+            c.drawCircle(headX, headY, Ui.dpf(4.4f), haloP);
+            dotP.setColor(C.mix(color, 0xFFFFFFFF, 0.65f));
+            c.drawCircle(headX, headY, Ui.dpf(2.4f), dotP);
+        }
 
-        // 当前读数（右上角，带单位）
+        // 当前读数（右上角，带单位）：回看时显示的是游标处的值
         txP.setColor(C.text2);
         txP.setTextSize(Ui.dpf(11f));
         txP.setTypeface(Ui.SEMI);
         txP.setTextAlign(Paint.Align.RIGHT);
-        c.drawText(label(metric, vals[count - 1]), w - padR - Ui.dpf(2), padT + Ui.dpf(11), txP);
+        c.drawText(label(metric, vals[headIdx]), w - padR - Ui.dpf(2), padT + Ui.dpf(11), txP);
 
         // 左端渐隐
         edgeFade(c, padL, padT, plotH, w);
@@ -339,23 +375,23 @@ public class LiveChart extends View {
      * 单调三次 Hermite（Fritsch–Carlson）：视觉上图是平滑的，
      * 但数学上保证不过冲 —— 峰值不会被画得比真实读数更高。
      */
-    private void buildPath(int first) {
+    private void buildPath(int first, int last) {
         path.reset();
         path.moveTo(px[first], py[first]);
-        int last = count - 1;
-        if (last <= first) return;
+        if (last - 1 <= first) return;
         // 1.3.1：切线缓冲复用（原来是每帧 new float[count]，5Hz 下就是每秒 5 次分配）
         float[] m = tanBuf;
-        for (int i = first; i <= last; i++) {
+        int end = last - 1;
+        for (int i = first; i < last; i++) {
             if (i == first) m[i] = slope(px, py, first, first + 1);
-            else if (i == last) m[i] = slope(px, py, last - 1, last);
+            else if (i == end) m[i] = slope(px, py, end - 1, end);
             else {
                 float a = slope(px, py, i - 1, i);
                 float b = slope(px, py, i, i + 1);
                 m[i] = (a * b <= 0) ? 0f : (a + b) / 2f;
             }
         }
-        for (int i = first; i < last; i++) {
+        for (int i = first; i < end; i++) {
             float h = px[i + 1] - px[i];
             if (h <= 0.1f) {
                 path.lineTo(px[i + 1], py[i + 1]);
@@ -380,14 +416,14 @@ public class LiveChart extends View {
         }
     }
 
-    private void buildArea(int first, float bottom, float avg) {
+    private void buildArea(int first, int last, float bottom) {
         area.reset();
         area.moveTo(px[first], bottom);
         area.lineTo(px[first], py[first]);
-        for (int i = first + 1; i < count; i++) {
+        for (int i = first + 1; i < last; i++) {
             area.lineTo(px[i], py[i]);
         }
-        area.lineTo(px[count - 1], bottom);
+        area.lineTo(px[last - 1], bottom);
         area.close();
     }
 
@@ -395,6 +431,51 @@ public class LiveChart extends View {
         float dx = x[j] - x[i];
         if (dx <= 0.1f) return 0f;
         return (y[j] - y[i]) / dx;
+    }
+
+    /**
+     * 1.3.3：按住图表往回看。
+     *
+     * <p>手指往右拖 → 窗口整体往左挪，看更早的波形；拖回左边就是回到实时。
+     * 松手后 3 秒自动归位，避免用户以为「图卡住了」。拖的时候禁止父 ScrollView 抢手势，
+     * 否则纵向滑动会把页面滚走。</p>
+     */
+    @Override
+    public boolean onTouchEvent(android.view.MotionEvent e) {
+        switch (e.getActionMasked()) {
+            case android.view.MotionEvent.ACTION_DOWN:
+                dragging = true;
+                downX = e.getX();
+                removeCallbacks(backToLive);
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                return true;
+            case android.view.MotionEvent.ACTION_MOVE: {
+                if (!dragging) return false;
+                float dx = e.getX() - downX;
+                downX = e.getX();
+                // 位移比例 × 窗口长度 = 回看时长；往右拖是正方向
+                panMs += (long) (dx / Math.max(1f, plotWCache) * WINDOW_MS);
+                if (panMs < 0) panMs = 0;
+                if (panMs > 90_000L) panMs = 90_000L;   // 环形缓冲只留 3 分钟，再多也没数据
+                invalidate();
+                return true;
+            }
+            case android.view.MotionEvent.ACTION_UP:
+            case android.view.MotionEvent.ACTION_CANCEL:
+                dragging = false;
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                if (panMs > 0) postDelayed(backToLive, 3000L);
+                return true;
+            default:
+                return super.onTouchEvent(e);
+        }
+    }
+
+    /** 「回看 −72 秒」里的时长：超过 1 分钟写成 1m12s */
+    private static String shortAgo(long ms) {
+        long s = ms / 1000L;
+        if (s < 60) return s + "s";
+        return (s / 60) + "m" + (s % 60) + "s";
     }
 
     private void drawHint(Canvas c, int w, int h, String text) {
