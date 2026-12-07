@@ -31,6 +31,15 @@ public final class ThirdPartyProvider implements Provider {
     private static int head = -1;
     private static int count = 0;
 
+    // 1.3.1：回归用的缓冲区改成复用，避免 5Hz 采样下每帧 new 两个数组（GC 一抖，曲线就掉帧）
+    private static final int[] idxBuf = new int[N];
+    private static final double[] slopeBuf = new double[600];
+    private static final long[] stepBuf = new long[N];
+    /** 上一次算的是哪一帧；同一帧重复调用直接返回缓存 */
+    private static long calcKey = -1;
+    private static double calcUa = 0;
+    private static int calcSpan = 0;
+
     private static volatile int lastSpanSec = 0;
     private static volatile String lastMethod = "";
 
@@ -136,32 +145,52 @@ public final class ThirdPartyProvider implements Provider {
     private static synchronized double theilSenUa(long now) {
         lastSpanSec = 0;
         if (count < 4) return 0;
-        int[] idx = new int[count];
+        // 同一帧不重复算：窗口最大 8 分钟、样本间隔 ≥1.2 秒，一帧算一次完全够
+        if (calcKey == hTs[head] && calcKey > 0) {
+            lastSpanSec = calcSpan;
+            return calcUa;
+        }
         int m = 0;
         for (int k = 0; k < count; k++) {
             int i = (head - k + N * 2) % N;
             long age = now - hTs[i];
             if (age > MAX_SPAN) break;
             if (age < 1_000L) continue;
-            idx[m++] = i;
+            idxBuf[m++] = i;
         }
-        if (m < 4) return 0;
+        int[] idx = idxBuf;
+        if (m < 4) {
+            calcKey = hTs[head];
+            calcUa = 0;
+            calcSpan = 0;
+            return 0;
+        }
         int newest = idx[0];
         int oldest = idx[m - 1];
         long span = hTs[newest] - hTs[oldest];
-        if (span < MIN_SPAN) return 0;
+        if (span < MIN_SPAN) {
+            calcKey = hTs[head];
+            calcUa = 0;
+            calcSpan = 0;
+            return 0;
+        }
         lastSpanSec = (int) (span / 1000);
+        calcSpan = lastSpanSec;
 
         long step = stepOf(idx, m);
         long delta = Math.abs(hCc[newest] - hCc[oldest]);
         // 一格 5 mAh 的机型，1 格变化在 2 分钟窗口里已经够算；窗口短则要求 2 格，
         // 避免把一跳台阶当成整段斜率。
         long need = span >= 120_000L ? step : 2L * step;
-        if (step > 0 && delta < need) return 0;
+        if (step > 0 && delta < need) {
+            calcKey = hTs[head];
+            calcUa = 0;
+            return 0;
+        }
 
         // 上限 32 个样本（均匀抽），两两组合最多 496 个斜率，够稳也不烧 CPU
         int stride = Math.max(1, m / 32);
-        double[] slopes = new double[600];
+        double[] slopes = slopeBuf;
         int n = 0;
         for (int i = 0; i < m; i += stride) {
             for (int j = i + 1; j < m; j += stride) {
@@ -174,16 +203,25 @@ public final class ThirdPartyProvider implements Provider {
             }
             if (n >= slopes.length) break;
         }
-        if (n < 6) return 0;
+        if (n < 6) {
+            calcKey = hTs[head];
+            calcUa = 0;
+            return 0;
+        }
         java.util.Arrays.sort(slopes, 0, n);
         double med = (n % 2 == 1) ? slopes[n / 2] : (slopes[n / 2 - 1] + slopes[n / 2]) / 2.0;
-        if (Math.abs(med) < 500) return 0;
+        calcKey = hTs[head];
+        if (Math.abs(med) < 500) {
+            calcUa = 0;
+            return 0;
+        }
+        calcUa = med;
         return med;
     }
 
     /** 计数器典型格值（µAh）：相邻样本差的中位数 */
     private static long stepOf(int[] idx, int m) {
-        long[] d = new long[m];
+        long[] d = stepBuf;
         int n = 0;
         for (int k = 0; k + 1 < m; k++) {
             long v = Math.abs(hCc[idx[k]] - hCc[idx[k + 1]]);
@@ -199,6 +237,9 @@ public final class ThirdPartyProvider implements Provider {
         count = 0;
         lastSpanSec = 0;
         lastMethod = "";
+        calcKey = -1;
+        calcUa = 0;
+        calcSpan = 0;
     }
 
     public static String lastMethod() {

@@ -15,19 +15,37 @@ $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME }
        else { 'C:\Users\Y\AppData\Local\Android\Sdk' }
 $bt = Join-Path $sdk 'build-tools\36.0.0'
 $platform = Join-Path $sdk 'platforms\android-36\android.jar'
-$version = '1.3'
-$versionCode = '16'
+$version = '1.3.1'
+$versionCode = '17'
 $apkName = "电量检测系统-$version.apk"
 
 function Step($name) { Write-Host "==> $name" -ForegroundColor Cyan }
 function Check($code, $name) { if ($code -ne 0) { throw "$name 失败（exit=$code）" } }
+
+# JDK：先看 PATH，找不到就去常见安装目录里挑一个（有的安装器不写 PATH，
+# 直接跑脚本会报 javac 不是命令；1.3.1 起构建脚本自己兜底）
+if (-not (Get-Command javac -ErrorAction SilentlyContinue)) {
+    $cand = Get-ChildItem -Path 'C:\Program Files\Eclipse Adoptium','C:\Program Files\Java',
+        'C:\Program Files\Microsoft','C:\Program Files\Android\Android Studio\jbr' `
+        -Filter javac.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cand) {
+        $env:JAVA_HOME = Split-Path -Parent (Split-Path -Parent $cand.FullName)
+        $env:Path = "$($cand.DirectoryName);$env:Path"
+    } else {
+        throw '找不到 javac：请安装 JDK 17+，或把它的 bin 目录加进 PATH'
+    }
+}
+if (-not (Get-Command cmd -ErrorAction SilentlyContinue)) {
+    # 极少数环境的 PATH 被裁剪过，cmd 不在里面；补上系统目录即可
+    $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:Path"
+}
 
 if (-not (Test-Path $platform)) { throw "找不到 android.jar：$platform" }
 if (-not (Test-Path (Join-Path $bt 'aapt2.exe'))) { throw "找不到 build-tools：$bt" }
 
 # ---------------------------------------------------------------- 准备干净工作目录
 $work = Join-Path $env:TEMP 'bsbuild'
-if (Test-Path $work) { cmd /c rmdir /s /q "$work" | Out-Null }
+if (Test-Path $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 Copy-Item -Path (Join-Path $project 'app') -Destination $work -Recurse -Force
 Copy-Item -Path (Join-Path $project 'libs') -Destination $work -Recurse -Force

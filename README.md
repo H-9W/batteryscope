@@ -10,7 +10,7 @@
 
 ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white&style=flat-square)
 ![Java](https://img.shields.io/badge/Java-纯原生·零依赖-E76F00?logo=openjdk&logoColor=white&style=flat-square)
-![Offline](https://img.shields.io/badge/不联网-无%20INTERNET%20权限-0A7BBB?style=flat-square)
+![Offline](https://img.shields.io/badge/在线更新-只取%20Releases-0A7BBB?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-2EA043?style=flat-square)
 
 [**下载最新版**](../../releases/latest) &nbsp;·&nbsp; [使用说明](docs/使用说明.md) &nbsp;·&nbsp; [导出的报告长什么样](docs/%E5%AF%BC%E5%87%BA%E6%A0%B7%E4%BE%8B-1.0.3.html) &nbsp;·&nbsp; [更新记录](CHANGELOG.md) &nbsp;·&nbsp; [English](README_EN.md)
@@ -138,6 +138,14 @@ adb shell "su -c 'pm install -r -d --user 0 /data/local/tmp/bs.apk'"
 
 「使用情况访问权限」用于把耗电归到前台正在用的 App；后台保活建议允许自启动与后台运行（ColorOS：电池 → 应用耗电管理）。详细的激活步骤与机型差异见 [docs/使用说明.md](docs/使用说明.md)。
 
+**4. 在线更新**
+
+装好之后不用再回浏览器找仓库：应用启动后会静默比对一次 GitHub 上的最新正式版（6 小时最多一次，可在「设置 → 在线更新」关掉）。发现比本机新，就弹出「发现新版本 vX」一页，摆出当前版本 → 最新版本、包名、安装包体积与 Release 的更新说明；点「立即更新」当场下载并显示百分比，下完直接打开系统安装界面。
+
+- 下载完先验三道：字节数要和 Release 记录的一致、包名必须是 `com.batteryscope.app`、`versionName` 必须是 Release 标的那个版本；任一条不符就删掉文件并说明原因，绝不把来路不明的包递给安装器。
+- 首次更新需要允许本应用「安装未知应用」，页面里会就地给入口。
+- 「跳过这个版本」写进本地记录，之后不再为它弹窗；「以后再说」只关这一次。
+
 ## 从源码构建
 
 不依赖 Gradle / AGP，直接用 Android SDK 命令行工具链（aapt2 → javac → d8 → zipalign → apksigner）：
@@ -184,9 +192,11 @@ keytool -genkeypair -keystore tools/batteryscope.keystore -alias batteryscope \
 │     │           ChargeTracker  Backup  HtmlExport  DataExport
 │     ├─ svc/     MonitorService（前台采样）  BootReceiver
 │     │           OverlayCapsule（悬浮胶囊）  WidgetProvider  WidgetPush  PinShortcut
+│     ├─ update/  Updater（比对 Releases / 下载 / 三道校验 / 拉起安装）
+│     │           ApkProvider（只读缓存包，给安装器授权读）
 │     └─ ui/      MainActivity  Backdrop  Blur  GlassCard  RingGauge  LiveChart
 │                 BarChart  StackBar  RankBar  NavBar  Chips  Slide  Shapes
-│                 SettingRow  BatteryInfoCard  IconLoader  HtmlViewer
+│                 SettingRow  BatteryInfoCard  IconLoader  HtmlViewer  UpdateSheet
 │                 DashboardPage  RankingPage  DetailPage  SettingsPage  ExportPage
 └─ docs/                         使用说明、导出样例、截图、仓库横幅
 ```
@@ -225,6 +235,7 @@ keytool -genkeypair -keystore tools/batteryscope.keystore -alias batteryscope \
 
 ## 已知限制
 
+- 在线更新要能访问 GitHub：完全没网（例如只开了 USB 调试没连 Wi-Fi）时会提示「连不上 GitHub」，可在设置页「检查更新」重试，失败页里也留了仓库入口。
 - 应用级耗电归因依赖系统 `batterystats`；未激活时只能给出总量与实时功耗，或按前台时长估算分摊。
 - 备份不含逐秒原始采样（两天十几万行，信息已在日 / 小时汇总里）。
 - 部分机型的框架 `voltage` 为无效值，未激活时电压显示「--」；部分机型 sysfs 没有 `cycle_count`，详情页会写明「无该节点」。
@@ -233,7 +244,7 @@ keytool -genkeypair -keystore tools/batteryscope.keystore -alias batteryscope \
 
 ## 隐私
 
-应用**不申请网络权限**，不联网、不上传任何数据；全部读数与历史记录只写入本机 SQLite，可随时导出或清除。详见 [PRIVACY.md](PRIVACY.md)。
+应用只用一条网络连接：向本仓库的 GitHub Releases 取「最新正式版」的信息、并在你点「立即更新」后下载那个安装包。读数、应用列表、充电记录一律不上传，全部只写入本机 SQLite，可随时导出或清除；除此之外不发起任何网络请求。详见 [PRIVACY.md](PRIVACY.md)。
 
 ## 许可
 

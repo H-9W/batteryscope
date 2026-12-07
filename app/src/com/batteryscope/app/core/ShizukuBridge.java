@@ -29,6 +29,8 @@ public final class ShizukuBridge {
     private static volatile long permCacheAt = 0;
     private static IShizukuService svc;
     private static Object svcToken;
+    /** 1.3.1：最近一次失败原因，设置页直接显示，不用连 logcat 才看得出来 */
+    private static volatile String lastError = "";
 
     private ShizukuBridge() {
     }
@@ -178,20 +180,75 @@ public final class ShizukuBridge {
      * 避免每次 dumpsys 都走 binder dump 的整包序列化。
      */
     public static Process newProcess(String[] cmd) {
+        // 1.3.1：binder 刚起/刚死的时候偶发拿不到服务，短退避重试两次再放弃，
+        // 比让实时流空转一轮（下一帧才发现要重连）快得多
+        for (int attempt = 0; attempt < 2; attempt++) {
+            Process p = tryNewProcess(cmd);
+            if (p != null) return p;
+            try {
+                Thread.sleep(260L * (attempt + 1));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static Process tryNewProcess(String[] cmd) {
         try {
-            if (!alive() || !hasPermission()) return null;
+            if (!alive()) {
+                lastError = "Shizuku 服务未运行";
+                return null;
+            }
+            if (!hasPermission()) {
+                lastError = "还没有授予 Shizuku 权限";
+                return null;
+            }
             IShizukuService s = service();
-            if (s == null) return null;
+            if (s == null) {
+                lastError = "拿不到 Shizuku 服务句柄";
+                return null;
+            }
             Object rp = s.newProcess(cmd, null, null);
-            if (rp == null) return null;
+            if (rp == null) {
+                lastError = "远程进程没有创建成功";
+                return null;
+            }
             Constructor<ShizukuRemoteProcess> ctor =
                     ShizukuRemoteProcess.class.getDeclaredConstructor(
                             Class.forName("moe.shizuku.server.IRemoteProcess"));
             ctor.setAccessible(true);
+            lastError = "";
             return ctor.newInstance(rp);
         } catch (Throwable t) {
+            lastError = "远程进程异常：" + t.getClass().getSimpleName();
             return null;
         }
+    }
+
+    public static String lastError() {
+        return lastError;
+    }
+
+    /** 服务端版本（Shizuku 管理器那边报的），设置页用来判断是不是老管理器 */
+    public static int serverVersion() {
+        try {
+            return Shizuku.getVersion();
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /**
+     * 预热：应用启动时摸一次 binder 与权限。
+     * 1.3.1 之前第一次采样往往要等半秒（binder 首次 asInterface + 权限查询），
+     * 现在放到启动后的空闲帧里先做掉。
+     */
+    public static void warmUp() {
+        if (!classPresent() || !alive()) return;
+        hasPermission();
+        service();
     }
 
     /** 打开 Shizuku 管理器（包名按设备实际安装的来，写死一个包名在多数机型上打不开） */

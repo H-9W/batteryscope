@@ -20,6 +20,18 @@ public class App extends Application {
         Prefs.init(this);
         C.applyTheme(Prefs.themeMode());
         BatteryReader.startFastSampler(this);
+        // 1.3.1：启动空闲时预热 Shizuku（binder 与权限），首帧采样不用再等
+        MAIN.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        com.batteryscope.app.core.ShizukuBridge.warmUp();
+                    }
+                }, "shizuku-warm").start();
+            }
+        }, 900);
     }
 
     public static App ctx() {

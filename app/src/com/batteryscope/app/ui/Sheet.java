@@ -118,8 +118,10 @@ public class Sheet {
         body.addView(scroll, slp);
 
         // ---------------- 底部主操作（可选）
+        // 底部要躲开手势条 / 导航栏：按钮贴到屏幕最下沿时，点击会被系统当成上滑或返回手势，
+        // 用户点了「立即更新」反而弹出通知栏。
         footer = Ui.row(h);
-        footer.setPadding(p, Ui.dp(8), p, Ui.dp(16));
+        footer.setPadding(p, Ui.dp(8), p, h.navInset() + Ui.dp(14));
         footer.setVisibility(View.GONE);
         body.addView(footer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));

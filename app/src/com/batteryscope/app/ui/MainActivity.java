@@ -361,6 +361,19 @@ public class MainActivity extends Activity {
         if (pages[cur] != null) pages[cur].onShow();
         // 应用在前台时不显示悬浮胶囊，避免遮挡页面内容
         OverlayCapsule.hide(this);
+        // 1.3.1：每次启动悄悄检查一次 GitHub（6 小时内不重复），有新版本才弹页
+        if (!autoProbeDone) {
+            autoProbeDone = true;
+            long last = Prefs.updateLastCheck();
+            if (Prefs.updateAuto() && System.currentTimeMillis() - last > UPDATE_EVERY) {
+                main.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!isFinishing() && sheet == null) checkUpdate(false);
+                    }
+                }, 2600);
+            }
+        }
         // 刚从 Root 管理器返回：后台悄悄再验一次，授权成功就直接把状态刷成「已连接」
         if (pendingRootRecheck) {
             pendingRootRecheck = false;
@@ -868,6 +881,100 @@ public class MainActivity extends Activity {
     /** 打开 GitHub 仓库（设置页的图标入口） */
     public static final String REPO_URL = "https://github.com/H-9W/batteryscope";
 
+    // ------------------------------------------------------------ 在线更新（1.3.1）
+
+    private boolean updateChecking;
+    private boolean autoProbeDone;
+    private static final long UPDATE_EVERY = 6L * 60 * 60 * 1000;   // 自动检查间隔：6 小时
+
+    /** 打开更新页（下载 / 安装都在这一页里完成） */
+    public void openUpdate(com.batteryscope.app.update.Updater.Info info) {
+        UpdateSheet.show(this, info);
+    }
+
+    /**
+     * 检查新版本。
+     *
+     * @param manual 用户主动点的：失败会明确提示，成功没有新版本也会 toast；
+     *               自动检查则安静失败，只在真的发现新版本时弹页
+     */
+    public void checkUpdate(final boolean manual) {
+        if (updateChecking) {
+            if (manual) toast("正在检查，稍等一下");
+            return;
+        }
+        updateChecking = true;
+        if (manual) toast("正在检查新版本…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final com.batteryscope.app.update.Updater.Info info =
+                            com.batteryscope.app.update.Updater.latest();
+                    Prefs.updateLastCheck(System.currentTimeMillis());
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            updateChecking = false;
+                            if (info.newer) {
+                                if (manual || !info.tag.equals(Prefs.updateSkip())) {
+                                    openUpdate(info);
+                                }
+                            } else if (manual) {
+                                toast("已是最新版本（" + Version.TAG + "）");
+                            }
+                        }
+                    });
+                } catch (final Exception e) {
+                    android.util.Log.w("BatteryScope", "update check failed: " + e, e);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            updateChecking = false;
+                            if (manual) updateFailed(e);
+                        }
+                    });
+                }
+            }
+        }, "update-check").start();
+    }
+
+    /** 检查失败：说清楚是哪一步失败，并给一个重试按钮 */
+    private void updateFailed(Exception e) {
+        String m = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+        final String reason = (m.contains("Unable to resolve host") || m.contains("Failed to connect")
+                || m.contains("timeout")) ? "连不上 GitHub（检查网络，或这条网络需要代理）" : m;
+        Sheet s = new Sheet(this, "检查更新失败", "这一步只读取版本号，不会下载任何东西");
+        s.body(new Sheet.Body() {
+            @Override
+            public void build(Sheet sh) {
+                GlassCard c = sh.card(24, 16);
+                c.addView(Ui.tv(this_ctx(), reason, 13, Ui.SEMI, C.text));
+                c.addView(sh.infoRow("当前版本", Version.TAG + "（versionCode " + Version.CODE + "）"));
+                c.addView(sh.infoRow("接口", "api.github.com · " + com.batteryscope.app.update.Updater.REPO));
+                sh.add(c, 4);
+                sh.add(sh.text("也可以直接去仓库的 Releases 页面下载安装包，效果一样。", 12, C.text3), 12);
+            }
+        });
+        s.pairActions("打开仓库", new Runnable() {
+            @Override
+            public void run() {
+                openGitHub();
+            }
+        }, "重试", new Runnable() {
+            @Override
+            public void run() {
+                closeSheetQuiet();
+                checkUpdate(true);
+            }
+        });
+        openSheet(s);
+    }
+
+    private void closeSheetQuiet() {
+        if (sheet != null) sheet.closeNow();
+    }
+
     public void openGitHub() {
         try {
             Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(REPO_URL));
@@ -1276,6 +1383,11 @@ public class MainActivity extends Activity {
 
     public int statusInset() {
         return topInset;
+    }
+
+    /** 底部导航 / 手势条的高度，二级页面的按钮要避开这一条 */
+    public int navInset() {
+        return navInset;
     }
 
     // ------------------------------------------------------------- 杂项

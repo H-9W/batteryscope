@@ -1,12 +1,19 @@
 # 隐私说明
 
-电量检测系统（BatteryScope，包名 `com.batteryscope.app`）是一个**完全离线**的本机工具。
+电量检测系统（BatteryScope，包名 `com.batteryscope.app`）是一个**读数和记录完全留在本机**的工具，唯一的联网行为是检查并下载本应用的新版本。
 
-## 不联网
+## 唯一的联网行为：在线更新
 
-- `AndroidManifest.xml` 未声明 `android.permission.INTERNET`，应用在网络层面不具备出网能力。
-- 没有统计 SDK、广告 SDK、崩溃上报或远程配置，代码中不存在任何 HTTP 请求。
-- 设置页的「GitHub 仓库」只是发一条 `ACTION_VIEW` 把地址交给系统浏览器打开，应用本身仍然不出网。
+- 1.3.1 起 `AndroidManifest.xml` 声明了 `android.permission.INTERNET` 与 `android.permission.ACCESS_NETWORK_STATE`，但整个应用只有一处代码会发请求：`update/Updater`。
+- 请求地址只有两个：`https://api.github.com/repos/H-9W/batteryscope/releases/latest`（取最新正式版的标签、说明与资产列表），以及该 Release 里 APK 的 `browser_download_url`（下载安装包本体）。
+- 请求只带三样东西：`User-Agent: BatteryScope/<版本号>`、`Accept: application/vnd.github+json`、常规 HTTP 头。不上传设备标识、不读取你的账号、不带任何电量或应用数据。
+- 不会静默安装：下载完成后由系统安装器确认，用户不同意就装不上。下载的文件只放在应用私有缓存目录 `cache/update.apk`，下一次检查或下一次更新时覆盖 / 删除，安装失败或取消时也会清掉。
+
+## 除此之外
+
+- 没有统计 SDK、广告 SDK、崩溃上报或远程配置；代码里没有第二个域名。
+- 设置页的「GitHub 仓库」只是发一条 `ACTION_VIEW` 把地址交给系统浏览器打开，应用本身不发请求。
+- 除更新外的全部功能（实时读数、损耗、排行、充电记录、导出、备份）离线可用。
 
 ## 数据存在哪里
 
@@ -25,6 +32,8 @@
 | `QUERY_ALL_PACKAGES` | 把 UID 解析成应用名称 / 图标 |
 | `SYSTEM_ALERT_WINDOW` | 桌面悬浮胶囊显示电量 / 功率 / 温度 |
 | `moe.shizuku.manager.permission.API_V23` | 通过 Shizuku 以 shell 权限执行只读系统命令 |
+| `INTERNET` / `ACCESS_NETWORK_STATE` | 只用于检查 GitHub 上的最新正式版、下载该版本 APK |
+| `REQUEST_INSTALL_PACKAGES` | 把下载好的 APK 交给系统安装器；未授权时引导用户去开启，不绕过系统确认 |
 
 ## 激活通道读什么
 

@@ -24,6 +24,10 @@ public final class Prefs {
     // 1.3：双引擎检测（自研 + 第三方），以及采纳哪一路做主显示
     public static final String K_DUAL = "dual_engine";
     public static final String K_PRIMARY = "primary_engine";
+    // 1.3.1：在线更新（GitHub Releases）—— 自动检查开关、上次检查时间、跳过的版本
+    public static final String K_UPD_AUTO = "update_auto";
+    public static final String K_UPD_AT = "update_last_check";
+    public static final String K_UPD_SKIP = "update_skip_tag";
 
     private Prefs() {
     }
@@ -109,6 +113,34 @@ public final class Prefs {
 
     public static void primaryEngine(int v) {
         sp.edit().putInt(K_PRIMARY, v).apply();
+    }
+
+    // ---------------------------------------------------------- 1.3.1 在线更新
+
+    /** 启动后自动检查 GitHub 新版本，默认开 */
+    public static boolean updateAuto() {
+        return sp.getBoolean(K_UPD_AUTO, true);
+    }
+
+    public static void updateAuto(boolean v) {
+        sp.edit().putBoolean(K_UPD_AUTO, v).apply();
+    }
+
+    public static long updateLastCheck() {
+        return sp.getLong(K_UPD_AT, 0L);
+    }
+
+    public static void updateLastCheck(long v) {
+        sp.edit().putLong(K_UPD_AT, v).apply();
+    }
+
+    /** 用户点了「跳过这个版本」，同一个 tag 不再自动弹窗 */
+    public static String updateSkip() {
+        return sp.getString(K_UPD_SKIP, "");
+    }
+
+    public static void updateSkip(String tag) {
+        sp.edit().putString(K_UPD_SKIP, tag == null ? "" : tag).apply();
     }
 
     public static long lastStats() {

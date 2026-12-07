@@ -357,6 +357,35 @@ public class SettingsPage extends Page {
                 : (Shell.mode() == Shell.Mode.SHIZUKU ? "Shizuku" : "常规模式"), 13)));
         add(ac, 0);
 
+        // ---------------- 在线更新（1.3.1）
+        section("在线更新", "GitHub Releases");
+        GlassCard uc = card(24, 16);
+        LinearLayout urow = SettingRow.of(ctx, "升", C.accent, "检查更新",
+                "对比仓库里的正式版；有新版本就在应用内下载并安装，不跳浏览器",
+                SettingRow.value(ctx, com.batteryscope.app.Version.TAG));
+        urow.addView(SettingRow.arrow(ctx));
+        urow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                host.checkUpdate(true);
+            }
+        });
+        uc.addView(urow);
+        uc.addView(divider());
+
+        Switch uauto = new Switch(ctx);
+        uauto.setChecked(Prefs.updateAuto());
+        uauto.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton b, boolean v) {
+                Prefs.updateAuto(v);
+                host.toast(v ? "启动时会自动检查新版本（6 小时最多一次）" : "已关闭自动检查，仍可手动点「检查更新」");
+            }
+        });
+        uc.addView(SettingRow.of(ctx, "自", C.accentAlt, "启动时自动检查",
+                "只在发现新版本时弹页；已跳过的版本不再打扰", uauto));
+        add(uc, 0);
+
         // ---------------- 版本更新（只展示当前版本）
         section("版本更新", null);
         GlassCard hc = card(24, 16);
@@ -730,6 +759,13 @@ public class SettingsPage extends Page {
                 Shell.mode() == Shell.Mode.ROOT ? "Root"
                         : (Shell.mode() == Shell.Mode.SHIZUKU ? "Shizuku"
                         : (ShizukuBridge.classPresent() ? "Shizuku 已内置，未授权" : "常规模式")), 13)));
+        if (ShizukuBridge.classPresent()) {
+            int sv = ShizukuBridge.serverVersion();
+            String why = ShizukuBridge.lastError();
+            dataBox.addView(infoRow("Shizuku", Ui.value(ctx,
+                    (sv > 0 ? "内置 13.1.5 · 服务端 " + sv : "内置 13.1.5 · 未连接")
+                            + (why.length() > 0 ? " · " + why : ""), 13)));
+        }
     }
 
     private String widgetState() {

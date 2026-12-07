@@ -39,6 +39,8 @@ public class LiveChart extends View {
     private final float[] px = new float[LiveStream.CAP];
     private final float[] py = new float[LiveStream.CAP];
     private final float[] sortBuf = new float[LiveStream.CAP];
+    /** 单调三次平滑的切线缓冲（1.3.1 复用，避免每帧分配） */
+    private final float[] tanBuf = new float[LiveStream.CAP];
 
     private int metric = 0;                 // 0 功率 1 电流 2 电压
     private int color = C.accent;
@@ -342,7 +344,8 @@ public class LiveChart extends View {
         path.moveTo(px[first], py[first]);
         int last = count - 1;
         if (last <= first) return;
-        float[] m = new float[count];
+        // 1.3.1：切线缓冲复用（原来是每帧 new float[count]，5Hz 下就是每秒 5 次分配）
+        float[] m = tanBuf;
         for (int i = first; i <= last; i++) {
             if (i == first) m[i] = slope(px, py, first, first + 1);
             else if (i == last) m[i] = slope(px, py, last - 1, last);

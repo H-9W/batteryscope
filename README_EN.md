@@ -10,7 +10,7 @@
 
 ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white&style=flat-square)
 ![Java](https://img.shields.io/badge/Java-native%C2%B7zero%20deps-E76F00?logo=openjdk&logoColor=white&style=flat-square)
-![Offline](https://img.shields.io/badge/offline-no%20INTERNET%20permission-0A7BBB?style=flat-square)
+![Updates](https://img.shields.io/badge/updates-in--app%20from%20Releases-0A7BBB?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-2EA043?style=flat-square)
 
 [**Download latest**](../../releases/latest) &nbsp;·&nbsp; [User guide (中文)](docs/使用说明.md) &nbsp;·&nbsp; [Sample report](docs/%E5%AF%BC%E5%87%BA%E6%A0%B7%E4%BE%8B-1.0.3.html) &nbsp;·&nbsp; [Changelog](CHANGELOG.md) &nbsp;·&nbsp; [中文](README.md)
@@ -138,6 +138,12 @@ adb shell "su -c 'pm install -r -d --user 0 /data/local/tmp/bs.apk'"
 
 Usage Access lets drain be attributed to the app in the foreground; for reliable background sampling allow autostart and background running (ColorOS: Battery → App battery management). Step-by-step activation and per-ROM notes live in [docs/使用说明.md](docs/使用说明.md) (Chinese).
 
+**4. In-app updates**
+
+No more hopping into a browser to find the repo. On launch the app quietly compares itself with the latest stable GitHub release (at most once every 6 hours, switchable under Settings → 在线更新). When a newer version exists it opens a "new version vX" sheet with current → latest, package name, APK size and the release notes; tapping **Update now** downloads the APK in-app with a live percentage and then hands it to the system installer.
+
+Every download is checked three ways before it reaches the installer: byte count must equal the release asset size, the APK's package name must be `com.batteryscope.app`, and its `versionName` must match the release tag. Anything off and the file is deleted with the reason shown. First update needs "install unknown apps" for this app; the sheet gives you the shortcut to grant it.
+
 ## Build from source
 
 No Gradle / AGP — the SDK command-line toolchain directly (aapt2 → javac → d8 → zipalign → apksigner):
@@ -233,7 +239,7 @@ Some ROMs (HyperOS 3 in our tests) only surface the app-store widget gallery to 
 
 ## Privacy
 
-The app **requests no network permission**: it never connects, never uploads. All readings and history stay in a local SQLite file and can be exported or cleared at any time. See [PRIVACY.md](PRIVACY.md).
+The app opens exactly one kind of network connection: asking this repository's GitHub Releases for the latest stable version, and — after you tap "Update now" — downloading that APK. Readings, app lists and history are never uploaded; everything stays in a local SQLite file and can be exported or cleared at any time. No other request is ever made. See [PRIVACY.md](PRIVACY.md).
 
 ## License
 
