@@ -54,8 +54,10 @@ public class MonitorService extends Service {
         } catch (Throwable ignored) {
         }
         // 1.1.3：实时流由前台服务常驻持有，切页 / 退回桌面都不再反复重开 su 会话
+        // 1.2.6：锁定常规模式时不拉这条流，否则用户以为已经回到常规模式，
+        // 实际后台仍在跑 su / Shizuku 会话。
         try {
-            LiveStream.pin(this);
+            if (Shell.active()) LiveStream.pin(this);
         } catch (Throwable ignored) {
         }
     }

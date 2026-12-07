@@ -71,6 +71,12 @@ public final class PowerVerify {
         public boolean single;
         /** 1.2.5：认定可信的功率（一致时取吻合通道均值，冲突时取抖动最小的一路） */
         public double trustedMw = Double.NaN;
+        /** 1.2.6：A 与 B 两路直读相差 8 倍以上，多半是有一路的电流单位没对上 */
+        public boolean unitClash;
+        /** 1.2.6：互相吻合的通道最多有几路（0..4），比 agree 更能说明"到底几路在说同一句话" */
+        public int groupSize;
+        /** 1.2.6：本帧被合理性闸门丢掉的通道（位掩码，1=A 2=B 4=C 8=D） */
+        public int rejected;
     }
 
     private static final int HIST = 96;                 // 4 秒 × 96 ≈ 6.4 分钟
@@ -105,13 +111,22 @@ public final class PowerVerify {
         // 1.2.5：单次读数不可能超过这个量级（放电整机峰值 ~20W；充电按各家快充上限留余量）。
         // 超过即判定为计数器量化跳变/单位错位，宁可这一路空着，也不报一个假数。
         double ceiling = s.charging ? 130000 : 25000;
+        // 1.2.6：下限同理。亮屏的手机不可能只消耗十几毫瓦——读数掉到这一档，
+        // 说明电流明明是 mA 却被当成了 µA（PLC110 的 current_now=0.6 W 还是对的，
+        // 但更小的待机值 8 mA 若被当成 8 µA 就只剩 0.03 W）。宁可这路空着。
+        // 充电态的下限要放得很低：97% 涓流充电本来就只有几十毫瓦（实测 4361 mV / 14 mA ≈ 61 mW），
+        // 一开始按 100 mW 卡，会把真实读数当坏帧丢掉。
+        double floorMw = s.charging ? 8.0 : (s.screenOn ? 15.0 : 5.0);
 
         // ---------------- B 系统节点：瞬时电流 × 电压，近 12 帧均值压噪（≈45 秒）
         double bMw = Double.NaN;
         double bCur = meanRecent(hCur, 12);
         if (s.sysVoltMv > 0 && bCur != 0) {
             bMw = Math.abs(bCur) / 1000.0 * (s.sysVoltMv / 1000.0);
-            if (bMw > 0 && bMw <= ceiling) {
+            if (bMw > 0 && bMw < floorMw) {
+                r.rejected |= 2;                 // 量级低得不可能，判为坏读数
+                bMw = Double.NaN;
+            } else if (bMw > 0 && bMw <= ceiling) {
                 r.mw[B] = bMw;
                 r.src[B] = SRC_DIRECT;
                 r.sigma[B] = sigma(hCur, 12) / 1000.0 * (s.sysVoltMv / 1000.0);
@@ -127,11 +142,12 @@ public final class PowerVerify {
             r.sigma[A] = sigma(hFwCur, 12) / 1000.0 * (fwVolt / 1000.0);
         }
         // 失真判据：亮屏设备不可能只消耗十几毫瓦，框架电流落在这一档即视为该机型未实现
-        boolean distorted = !Double.isNaN(aMw) && aMw < 15;
+        boolean distorted = !Double.isNaN(aMw) && aMw < floorMw;
         if (!Double.isNaN(aMw) && !distorted && aMw <= ceiling) {
             r.mw[A] = aMw;
             r.src[A] = SRC_DIRECT;
         } else {
+            if (distorted) r.rejected |= 1;
             double[] ai = integ(hFwCc, s.ts, 120000L, 16000L, 1000L);
             if (ai == null) ai = integ(hFwCc, s.ts, 360000L, 16000L, 1000L);
             // 1.2.5：这里不再回退到 sysfs 的电荷计数器。否则 A 和 C/D 会变成同一条曲线的三个分身，
@@ -292,6 +308,14 @@ public final class PowerVerify {
         r.pair[4] = pairPct(r.mw[B], r.mw[D]);
         r.pair[5] = pairPct(r.mw[C], r.mw[D]);
 
+        // 1.2.6：A / B 两路都是直读同一个物理量，相差 100 倍以上一定是单位错位
+        // （µA 与 mA 之间正好差 1000 倍）。8 倍的差别不是单位问题，更像「输入侧电流 vs
+        // 电池侧电流」这种统计口径差异（充电时常见），所以门槛定在 100 倍，避免误导。
+        if (r.src[A] == SRC_DIRECT && r.src[B] == SRC_DIRECT && r.mw[A] > 0 && r.mw[B] > 0) {
+            double ratio = Math.max(r.mw[A], r.mw[B]) / Math.min(r.mw[A], r.mw[B]);
+            r.unitClash = ratio >= 100.0;
+        }
+
         // 抖动过大同样扣分：均值对得上但读数来回跳，说明这一路的物理量不可靠
         double jitter = 0;
         for (int i = 0; i < 2; i++) {
@@ -300,12 +324,14 @@ public final class PowerVerify {
             }
         }
         int jitterPenalty = jitter >= 40 ? 20 : (jitter >= 20 ? 8 : 0);
+        // 1.2.6：两路直读差 8 倍以上，说明单位错位，这一帧的"一致程度"不能当真
+        int clashPenalty = r.unitClash ? 25 : 0;
         // 窗口没铺满 45 秒 / 距离上一帧断得太久，扣分但照常出数，由 UI 标注原因
         int windowPenalty = r.histSec > 0 && r.histSec < 45 ? 15 : 0;
         int stalePenalty = r.gapSec > 30 ? 10 : 0;
 
         r.confidence = Math.max(0, Math.min(100,
-                100 - worst - jitterPenalty - windowPenalty - stalePenalty));
+                100 - worst - jitterPenalty - windowPenalty - stalePenalty - clashPenalty));
         // 1.2.5：数一下到底有几对通道吻合。任两路 ≤15% 才算真正交叉验证过，
         // 只有一路可用时不能叫"多核通过"，必须如实标成单源。
         int agree = 0;
@@ -334,39 +360,83 @@ public final class PowerVerify {
      * 目的不是让数字好看，而是「有多少证据说多少话」。
      */
     private static double pickTrusted(Result r) {
-        boolean[] keep = new boolean[N];
+        boolean[] ok = new boolean[N];
         int n = 0;
         for (int i = 0; i < N; i++) {
             if (r.src[i] == SRC_NONE || Double.isNaN(r.mw[i])) continue;
-            keep[i] = true;
+            ok[i] = true;
             n++;
         }
+        r.groupSize = n;
         if (n == 0) return Double.NaN;
         if (n == 1) return firstValid(r);
-        // 以综合值为参照，只保留偏差 ≤15% 的通道
-        double sum = 0;
-        int c = 0;
-        for (int i = 0; i < N; i++) {
-            if (!keep[i]) continue;
-            double ref = r.consensus > 0 ? r.consensus : firstValid(r);
-            if (ref > 0 && Math.abs(r.mw[i] - ref) / ref <= 0.15) {
-                sum += r.mw[i];
-                c++;
+        // 1.2.6：先在四路里找「互相两两吻合」的最大一组，只有组内成员才参与取平均。
+        // 旧做法是拿综合值当参照、偏差 15% 以内的都算，可综合值本身就被偏得厉害的那一路
+        // 拉过去了——一路假高会把整组带偏。现在改成找闭包：组里任意两路都必须对得上。
+        int bestMask = 0;
+        int bestSize = 0;
+        double bestSpread = Double.MAX_VALUE;
+        for (int mask = 1; mask < (1 << N); mask++) {
+            int size = Integer.bitCount(mask);
+            if (size < 2) continue;
+            if (size < bestSize) continue;
+            if (!mutuallyAgree(r, ok, mask)) continue;
+            double spread = spreadOf(r, mask);
+            if (size > bestSize || spread < bestSpread) {
+                bestMask = mask;
+                bestSize = size;
+                bestSpread = spread;
             }
         }
-        if (c >= 2) return sum / c;
+        if (bestSize >= 2) {
+            double sum = 0;
+            int c = 0;
+            for (int i = 0; i < N; i++) {
+                if ((bestMask & (1 << i)) != 0) {
+                    sum += r.mw[i];
+                    c++;
+                }
+            }
+            r.groupSize = bestSize;
+            return sum / c;
+        }
         // 没有任何两路吻合：取抖动最小的一路（都不抖动就取最小的值，宁可保守）
         int best = -1;
         double bestSigma = Double.MAX_VALUE;
         for (int i = 0; i < N; i++) {
-            if (!keep[i]) continue;
+            if (!ok[i]) continue;
             double sg = r.sigma[i] >= 0 ? r.sigma[i] : 1e9;
             if (sg < bestSigma) {
                 bestSigma = sg;
                 best = i;
             }
         }
+        r.groupSize = 1;
         return best >= 0 ? r.mw[best] : r.consensus;
+    }
+
+    /** 组内任意两路都必须落在 15% / 25 mW 以内 */
+    private static boolean mutuallyAgree(Result r, boolean[] ok, int mask) {
+        for (int i = 0; i < N; i++) {
+            if ((mask & (1 << i)) == 0) continue;
+            if (!ok[i]) return false;
+            for (int j = i + 1; j < N; j++) {
+                if ((mask & (1 << j)) == 0) continue;
+                int p = pairPct(r.mw[i], r.mw[j]);
+                if (p < 0 || p > 15) return false;
+            }
+        }
+        return true;
+    }
+
+    private static double spreadOf(Result r, int mask) {
+        double lo = Double.MAX_VALUE, hi = -Double.MAX_VALUE;
+        for (int i = 0; i < N; i++) {
+            if ((mask & (1 << i)) == 0) continue;
+            lo = Math.min(lo, r.mw[i]);
+            hi = Math.max(hi, r.mw[i]);
+        }
+        return hi - lo;
     }
 
     private static double firstValid(Result r) {

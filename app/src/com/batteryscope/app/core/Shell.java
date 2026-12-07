@@ -3,6 +3,7 @@ package com.batteryscope.app.core;
 import android.os.ParcelFileDescriptor;
 
 import com.batteryscope.app.Prefs;
+import com.batteryscope.app.data.Units;
 
 import java.io.ByteArrayOutputStream;
 import java.io.FileDescriptor;
@@ -58,6 +59,20 @@ public final class Shell {
     /** 探测两条通道，优先 Root；preferShizuku 时先试 Shizuku */
     public static synchronized void detect(boolean preferShizuku) {
         lastDetect = System.currentTimeMillis();
+        Mode prev = mode;
+        detectInner(preferShizuku);
+        // 1.2.6：通道变了就把上一段通道的缓存读数作废。
+        // 否则从 Root 切回常规模式后，75 秒内界面还在用特权通道的旧值，
+        // 多核验证的 B 路也会显示一份其实已经读不到的数据。
+        if (prev != mode) {
+            try {
+                com.batteryscope.app.data.BatteryReader.clearSysCache();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void detectInner(boolean preferShizuku) {
         // 1.2.4：用户手动锁定常规模式时，连探测都不做，确保不触发 su / Shizuku 授权弹窗
         if (Prefs.forceBase()) {
             mode = Mode.NONE;
@@ -392,6 +407,15 @@ public final class Shell {
                 "printf 'health=%s\\n' \"$(cat $D/health 2>/dev/null | head -1)\"";
         String out = runAsRootOrShizuku(cmd, 8000);
         if (out == null || out.length() == 0) return sd;
+        // 1.2.6：先把 status 取出来，判电流单位要用「当时是否在充电」
+        boolean charging = false;
+        for (String line : out.split("\n")) {
+            if (line.startsWith("status=")) {
+                String v = line.substring(7).trim().toLowerCase();
+                charging = v.contains("charg") || v.contains("full");
+                break;
+            }
+        }
         for (String line : out.split("\n")) {
             int e = line.indexOf('=');
             if (e <= 0) continue;
@@ -401,12 +425,17 @@ public final class Shell {
             try {
                 if (k.equals("volt")) {
                     long uV = Long.parseLong(v);
-                    if (uV > 10000) sd.voltMv = (int) Math.round(uV / 1000.0);
-                    else if (uV > 0) sd.voltMv = (int) (uV > 100 ? uV : uV * 1000);
+                    int mv = 0;
+                    if (uV > 10000) mv = (int) Math.round(uV / 1000.0);
+                    else if (uV > 0) mv = (int) (uV > 100 ? uV : uV * 1000);
+                    // 1.2.6：超出锂电池物理范围的电压当没读到，别拿 0 或 5000 去算功率
+                    if (Units.voltPlausible(mv)) sd.voltMv = mv;
                 } else if (k.equals("cur")) {
                     long c = Long.parseLong(v);
-                    if (Math.abs(c) < 20000) c *= 1000;
-                    sd.curUa = (int) c;
+                    // 1.2.6：单位不再靠「小于 20000 乘 1000」。PLC110 的 current_now=162
+                    // 单位就是 mA（≈0.6 W），旧规则会乘成 162000 µA（≈0.64 W 倒是对的），
+                    // 但待机 8 mA 的机型就会被放大成 8 A。这里按物理合理带双向判。
+                    sd.curUa = Units.toMicroAmp("sys", c, sd.voltMv, true, charging);
                 } else if (k.equals("temp")) {
                     long t = Long.parseLong(v);
                     // 多数机型 sysfs temp 以 0.1℃ 为单位（如 280），少数直接给整度或 1e-3℃

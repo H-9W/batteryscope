@@ -20,13 +20,20 @@ public class BatteryReader {
 
     private final Context ctx;
     private final BatteryManager bm;
+    /** 上一帧有效电流；1.2.6 起带时效，超时就作废，不再无限期沿用 */
     private int cachedUa = 0;
-    private int cachedVolt = 0;
+    private long cachedUaAt = 0;
+    private static final long CACHED_UA_TTL = 15000L;
 
     // ---------------- 1.2.3 常规模式：没有 Root / Shizuku 时的推算
     // 电荷计数器（CHARGE_COUNTER）不需要权限就能读，用它的变化率反推电流；
     // 电压拿不到时按锂电池开路电压曲线 + 充电抬升估算，保证功率不是 0 或瞎编。
-    private static final int H_N = 24;
+    //
+    // 1.2.6：窗口从 96 秒拉到 10 分钟。OPPO 这类机型的计数器一格是 5 mAh，
+    // 150 mA 的放电要 120 秒才跳一格，96 秒的窗口永远等不到一格变化，
+    // 结果就是电流长期一个数不动。窗口拉长后才有足够的差值可用。
+    private static final int H_N = 160;
+    private static final long PUSH_MIN_GAP = 1500L;
     private static final long[] hCc = new long[H_N];
     private static final long[] hTs = new long[H_N];
     private static int hHead = 0;
@@ -34,10 +41,13 @@ public class BatteryReader {
 
     private static synchronized void pushCc(long ts, long cc) {
         if (cc <= 0) return;
-        // 计数器大幅回跳（换电池 / 校准 / 跨充电态）时清掉平滑值，避免旧值把新读数拖住
         if (hCount > 0) {
-            long last = hCc[(hHead - 1 + H_N) % H_N];
+            int prev = (hHead - 1 + H_N) % H_N;
+            long last = hCc[prev];
+            // 计数器大幅回跳（换电池 / 校准 / 跨充电态）时清掉平滑值，避免旧值把新读数拖住
             if (last > 0 && Math.abs(cc - last) > 500000L) emaCurUa = 0;
+            // 高频重复读（界面刷新 1 秒一次）不占窗口，否则 10 分钟历史会被挤掉
+            if (ts - hTs[prev] < PUSH_MIN_GAP) return;
         }
         hCc[hHead] = cc;
         hTs[hHead] = ts;
@@ -45,36 +55,62 @@ public class BatteryReader {
         if (hCount < H_N) hCount++;
     }
 
+    /** 计数器格值（µAh）：相邻样本差的中位数。用它当噪声门槛，比写死的 800 更贴合机型 */
+    private static synchronized long stepUah() {
+        int n = Math.min(hCount - 1, 40);
+        if (n < 4) return 0;
+        long[] d = new long[n];
+        int k = 0;
+        for (int i = 0; i < n; i++) {
+            int idx = (hHead - 1 - i + H_N * 2) % H_N;
+            int prev = (idx - 1 + H_N) % H_N;
+            long v = Math.abs(hCc[idx] - hCc[prev]);
+            if (v > 0) d[k++] = v;
+        }
+        if (k < 4) return 0;
+        java.util.Arrays.sort(d, 0, k);
+        return d[k / 2];
+    }
+
     /**
-     * 用 15–90 秒前的电荷计数器差值算电流（µA）；样本不足或跨充电状态跳变时返回 0。
-     * 1.2.5：门槛从 700 提到 800 µAh、窗口下限 8→10 秒（OPPO 的计数器是大粒度跳变，太小会被量化噪声带跑）；
-     * 结果再走一次 EMA，避免排行里同一应用每 4 秒跳一个数。
+     * 用电荷计数器差值反推电流（µA）。
+     *
+     * <p>1.2.6 改动：旧实现只取「第一个 dt ≥ 10 秒」的样本就 break，窗口实际上只有 10–14 秒，
+     * 跨不过 OPPO 的 5 mAh 格值，于是每帧都算不出结果、只能沿用旧缓存 → 电流长期不动。
+     * 现在把整个 20 秒–10 分钟的历史都扫一遍，挑<b>差值够一格、且距现在最近</b>的那个样本，
+     * 既保证有有效差值，又保证读数尽量新。门槛用计数器实际格值，不再写死。</p>
      */
     private static synchronized int estimateCurrentUa(long now, long cc) {
         if (cc <= 0 || hCount < 2) return 0;
-        long bestCc = 0;
+        long step = stepUah();
+        long thresh = Math.max(600L, step > 0 ? (long) (step * 0.7) : 600L);
         long bestTs = 0;
-        for (int k = 1; k <= hCount; k++) {
+        long bestCc = 0;
+        long bestDt = Long.MAX_VALUE;
+        for (int k = 1; k < hCount; k++) {
             int idx = (hHead - k + H_N * 2) % H_N;
             long dt = now - hTs[idx];
-            if (dt < 10000L) continue;          // 太近，量化误差大
-            if (dt > 100000L) break;            // 太旧，窗口过长
-            bestCc = hCc[idx];
-            bestTs = hTs[idx];
-            break;
+            if (dt < 20000L) continue;            // 太近，量化误差大
+            if (dt > 600000L) break;              // 超过 10 分钟，太旧
+            long dCc = Math.abs(cc - hCc[idx]);
+            if (dCc < thresh) continue;           // 不足一格，没有信息量
+            if (dt < bestDt) {                    // 同样有效时，越新越好
+                bestDt = dt;
+                bestTs = hTs[idx];
+                bestCc = hCc[idx];
+            }
         }
         if (bestTs <= 0 || bestCc <= 0) return 0;
         long dt = now - bestTs;
         long dCc = Math.abs(cc - bestCc);
-        if (dCc < 800) return 0;                // 变化太小，多半是量化噪声
         // µAh/s × 3600 = µA；再按 1 mA 取整，避免读数跳字
         double ua = dCc * 3600.0 / dt;
         if (ua < 3000 || ua > 12000000) return 0;
         int raw = (int) Math.round(ua / 1000.0) * 1000;
-        // EMA：新值占 45%，旧值留 55%。只有明显翻倍/腰斩才直接切换，避免把真实变化磨平
+        // EMA：新值占 50%，旧值留 50%。只有明显翻倍/腰斩才直接切换，避免把真实变化磨平
         if (emaCurUa > 0 && raw > 0) {
             double ratio = (double) raw / emaCurUa;
-            emaCurUa = (ratio > 2.0 || ratio < 0.5) ? raw : (int) Math.round(emaCurUa * 0.55 + raw * 0.45);
+            emaCurUa = (ratio > 1.8 || ratio < 0.55) ? raw : (int) Math.round(emaCurUa * 0.5 + raw * 0.5);
         } else {
             emaCurUa = raw;
         }
@@ -85,15 +121,22 @@ public class BatteryReader {
 
     /** 无电压时的锂电池开路电压估算（含充电抬升、实测锚点校准、温度补偿），返回 mV */
     private static int estimateVoltMv(double pct, boolean charging) {
-        return estimateVoltMv(pct, charging, 0);
+        return estimateVoltMv(pct, charging, 0, 0);
     }
 
+    /** 电池内阻（欧姆）。手机电池包 80–150 mΩ 是常见区间，取中间值 */
+    private static final double R_OHM = 0.11;
+
     /**
-     * 1.2.5：估算电压不再是死曲线。
-     * 只要曾经读到过一次有效实测电压，就用它和曲线的差做锚点校准（限幅 ±120 mV），
-     * 同一台机器的电池特性、老化程度会自动被吸收进来；再叠加温度补偿。
+     * 1.2.6：估算电压不再只跟着整数百分比走。
+     *
+     * <p>旧实现只有 {@code curveMv(pct)}，1% 之内一个数都不变，常规模式下电压长时间钉死在
+     * 同一个值（3.82 V 这种）——用户看到的现象就是「电压一直不动」。</p>
+     *
+     * <p>真实端电压 = 开路电压 − I·R（放电）/ + I·R（充电）。把电流带进来之后，
+     * 电压会随负载连续变化：刷视频、开游戏时低几十毫伏，息屏时回升，曲线才像真的。</p>
      */
-    private static int estimateVoltMv(double pct, boolean charging, int tempTenth) {
+    private static int estimateVoltMv(double pct, boolean charging, int tempTenth, int curUa) {
         double ocv = curveMv(pct, charging);
         ocv += voltCalMv;
         if (tempTenth != 0) {
@@ -102,6 +145,10 @@ public class BatteryReader {
             double t = Math.max(-30, Math.min(30, (c - 25) * 1.2));
             ocv += t;
         }
+        double i = Math.abs(curUa) / 1e6;                 // A
+        double drop = i * R_OHM * 1000.0;                 // mV
+        if (drop > 260) drop = 260;                       // 再大就不是压降，是读数坏了
+        ocv += charging ? drop * 0.6 : -drop;
         return (int) Math.round(Math.max(3200, Math.min(4400, ocv)));
     }
 
@@ -141,6 +188,25 @@ public class BatteryReader {
         this.bm = (BatteryManager) ctx.getSystemService(Context.BATTERY_SERVICE);
     }
 
+    /**
+     * 1.2.6：清空 sysfs 缓存。切换通道（锁定 / 解锁常规模式）时必须调一次，
+     * 否则 75 秒内还会拿上一段特权通道的旧值当这一帧的读数，多核验证的 B 路
+     * 也会凭空出现一份"来源已不存在"的数据。
+     */
+    public static void clearSysCache() {
+        sysAt = 0;
+        sysVoltMv = 0;
+        sysCurUa = 0;
+        sysTempTenth = 0;
+        sysLevelPct = 0;
+        sysCcUah = 0;
+        sysFullUah = 0;
+        sysDesignUah = 0;
+        sysCycles = -1;
+        sysHealth = null;
+        Units.reset();
+    }
+
     public Snap read() {
         return read(false);
     }
@@ -167,25 +233,30 @@ public class BatteryReader {
                 || s.status == BatteryManager.BATTERY_STATUS_FULL;
 
         long cc = 0;
-        int v = 0;
         int fwCur = 0;
+        boolean fwGotCur = false;
+        s.screenOn = isScreenOn();
+        // 电压先做合理性校验，判电流单位时要用它算功率合理带
+        int voltForCheck = Units.voltPlausible(s.voltMv) ? s.voltMv : 3900;
         try {
             if (bm != null) {
                 long c = bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
                 if (c > 0) cc = c;
                 int cur = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
-                if (cur != Integer.MIN_VALUE && cur != 0) {
-                    fwCur = cur;
-                } else {
+                if (cur == Integer.MIN_VALUE || cur == 0) {
                     // 个别 ROM 只实现平均电流属性
                     int avg = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE);
-                    if (avg != Integer.MIN_VALUE && avg != 0) fwCur = avg;
+                    if (avg != Integer.MIN_VALUE) cur = avg;
                 }
-                if (fwCur != 0) {
-                    // 1.2.3：个别 ROM（实测 ColorOS）把 framework 电流按 mA 上报，91% 充电时只给 210，
-                    // 直接当 µA 会得到 0.2 mA → 1 mW 这种不可能的值。充电态下小于 20 mA 一律按 mA 解释。
-                    if (s.charging && Math.abs(fwCur) < 20000) fwCur *= 1000;
-                    cachedUa = fwCur;
+                if (cur != Integer.MIN_VALUE) {
+                    // 1.2.6：单位交给 Units 双向物理校验。
+                    // 1.2.3–1.2.5 的「充电态 + 小于 20000 就当 mA」在待机 8 mA 时会放大成 8 A（≈30 W 假高），
+                    // 放电态又完全不换算（-150 mA 当 150 µA = 0.15 mA 假低），两个方向都错。
+                    int ua = Units.toMicroAmp("fw", cur, voltForCheck, s.screenOn, s.charging);
+                    if (ua != 0) {
+                        fwCur = ua;
+                        fwGotCur = true;
+                    }
                 }
                 int cap = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
                 // ColorOS 的 CAPACITY 可能长期回报 100，只在状态栏电量缺失时才兜底
@@ -196,27 +267,35 @@ public class BatteryReader {
         s.ccUah = cc;
         s.fwCcUah = cc;
         pushCc(s.ts, cc);
-        // 1.2.3 常规模式：框架电流恒为 0 时，用电荷计数器变化率反推（15–90 秒窗口）
-        if (fwCur == 0 && cc > 0) {
+        // 1.2.6：框架没给电流时，用电荷计数器变化率反推（20 秒–10 分钟窗口，门槛按计数器实际格值）
+        if (!fwGotCur && cc > 0) {
             int est = estimateCurrentUa(s.ts, cc);
             if (est != 0) {
                 fwCur = est;
+                fwGotCur = true;
                 s.curEst = true;
-                cachedUa = est;
             }
+        }
+        if (fwGotCur) {
+            cachedUa = fwCur;
+            cachedUaAt = s.ts;
+        } else if (cachedUa != 0 && s.ts - cachedUaAt > CACHED_UA_TTL) {
+            // 1.2.6：旧实现无条件沿用 cachedUa，某帧拿不到电流就无限期沿用几十轮前的值，
+            // 界面表现为「电流一动不动」。超过 15 秒没有新读数就作废，宁可显示「无读数」也不显示假数
+            cachedUa = 0;
         }
         s.curUa = cachedUa;
         // 个别 ROM（如 ColorOS）framework 回报的 voltage 是无效小值，做一次合理性校验
-        boolean voltReal = s.voltMv >= 1000 && s.voltMv <= 60000;
+        boolean voltReal = Units.voltPlausible(s.voltMv);
         if (!voltReal) s.voltMv = 0;
         // 1.2.5：拿到有效实测电压就顺手校准估算曲线，之后估算会更贴近这台机器的电池
         if (voltReal && s.level > 0) learnVoltCal(s.levelPct(), s.charging, s.voltMv);
-        // 1.2.3：电压拿不到时按电量与充电状态估算，避免功率被 0 卡死
+        // 1.2.6：电压拿不到时按电量 + 充电状态 + 负载压降估算，
+        // 不再是「只随整数百分比变」的死值，会随电流连续起伏
         if (s.voltMv == 0 && s.level > 0) {
-            s.voltMv = estimateVoltMv(s.levelPct(), s.charging, s.tempTenth);
+            s.voltMv = estimateVoltMv(s.levelPct(), s.charging, s.tempTenth, s.curUa);
             s.voltEst = true;
         }
-        cachedVolt = s.voltMv;
 
         // 极少数机型 framework 电流恒为 0，用电压与容量做兜底估算
         s.fwVoltMv = s.voltMv;
@@ -224,24 +303,30 @@ public class BatteryReader {
         s.fwPowerMw = mw(s.fwVoltMv, s.fwCurUa);
         s.powerMw = s.fwPowerMw;
 
-        s.screenOn = isScreenOn();
         s.topPkg = topPackage();
 
         // 实时流在跑：直接用 5Hz 的最新读数，比 75 秒缓存准得多，也不用起进程
-        if (LiveStream.alive()) {
+        // 1.2.6：锁定常规模式后不能再吃这条流的数。以前锁定只改了 Shell.mode，
+        // 已经跑起来的 su / Shizuku 会话还在供货，界面照样显示「Shizuku 通道的数据」，
+        // 多核验证还会拿它当 B 路，等于在常规模式里混进了特权数据。
+        boolean liveVolt = false, liveCur = false;
+        if (Shell.active() && LiveStream.alive()) {
             int lv = LiveStream.lastVoltMv();
             int lc = LiveStream.lastCurUa();
             long lcc = LiveStream.lastCcUah();
             int lt = LiveStream.lastTempTenth();
-            if (lv > 0) {
+            if (Units.voltPlausible(lv)) {
                 s.voltMv = lv;
                 s.sysVoltMv = lv;
                 sysVoltMv = lv;
+                liveVolt = true;
+                s.voltEst = false;                // 拿到真实电压了，别再标「≈」
             }
             if (lc != 0) {
                 s.curUa = lc;
                 s.sysCurUa = lc;
                 sysCurUa = lc;
+                liveCur = true;
             }
             if (lcc > 0) {
                 s.ccUah = lcc;
@@ -252,7 +337,7 @@ public class BatteryReader {
                 sysTempTenth = lt;
             }
             s.sysPowerMw = mw(s.sysVoltMv, s.sysCurUa);
-            s.powerMw = s.sysPowerMw > 0 ? s.sysPowerMw : mw(s.voltMv, s.curUa);
+            s.powerMw = mw(s.voltMv, s.curUa);
             sysAt = System.currentTimeMillis();
         }
 
@@ -265,12 +350,24 @@ public class BatteryReader {
         }
 
         // 复用最近一次 sysfs 读数（75 秒内有效；服务每 5 分钟会深度刷新一次）
-        if (Shell.mode() == Shell.Mode.ROOT && System.currentTimeMillis() - sysAt < 75 * 1000L) {
-            s.sysVoltMv = sysVoltMv;
-            s.sysCurUa = sysCurUa;
+        // 1.2.6：实时流已经给了这一帧的新值，缓存就不许再覆盖回去 —— 旧实现会无条件把
+        // 刚拿到的新电流换回 75 秒前的旧值，表现同样是「数值不动」。
+        if (Shell.mode() != Shell.Mode.NONE && System.currentTimeMillis() - sysAt < 75 * 1000L) {
+            if (sysVoltMv > 0) {
+                s.sysVoltMv = sysVoltMv;
+                if (!liveVolt) {
+                    s.voltMv = sysVoltMv;
+                    s.voltEst = false;
+                }
+            }
+            if (sysCurUa != 0) {
+                s.sysCurUa = sysCurUa;
+                // 1.2.6：充电时优先用系统节点的电流。实测有些 ROM（OPPO/ColorOS 类）在充电态下
+                // 让框架 CURRENT_NOW 报的是「输入侧电流」，比真正进电池的电流大一个量级
+                // （97% 涓流时框架报 400 mA，节点是 14 mA）。主界面显示电池侧才说得过去。
+                if (!liveCur || s.charging) s.curUa = sysCurUa;
+            }
             s.sysPowerMw = mw(s.sysVoltMv, s.sysCurUa);
-            if (sysVoltMv > 0) s.voltMv = sysVoltMv;
-            if (sysCurUa != 0 || s.curUa == 0) s.curUa = sysCurUa;
             if (sysTempTenth > 0) s.tempTenth = sysTempTenth;
             if (sysCcUah > 0) s.ccUah = sysCcUah;
             if (sysFullUah > 0) s.fullUah = sysFullUah;
@@ -278,14 +375,22 @@ public class BatteryReader {
             if (sysCycles >= 0) s.cycles = sysCycles;
             if (sysLevelPct > 0 && s.level <= 0) s.level = sysLevelPct;
             if (sysHealth != null) s.sysHealth = sysHealth;
-            s.powerMw = s.sysPowerMw > 0 ? s.sysPowerMw : mw(s.voltMv, s.curUa);
+            s.powerMw = mw(s.voltMv, s.curUa);
         }
 
-        // 激活状态下补充 sysfs 明细（健康度 / 设计容量 / 循环次数）
-        if (deep && Shell.mode() == Shell.Mode.ROOT && !LiveStream.alive()) {
+        // 1.2.6：以前这里只认 Root，Shizuku 模式永远拿不到系统节点，多核验证的 B 路只能空着标
+        // 「节点未取到」。Shizuku 同样能读 sysfs（只读白名单已放行），这里一并放开。
+        // 另外实时流没跑时，B 路的数值只能靠一次 cat 拿回来；服务每 5 分钟才深读一次，
+        // 中间 4 分多钟 B 会一直是空的。这里补一条 20 秒的自限流刷新，既不频繁起进程，
+        // 也不让 B 路长时间缺席。
+        boolean wantSys = deep || (System.currentTimeMillis() - sysAt > 20000L);
+        if (wantSys && Shell.active() && !LiveStream.alive()) {
             Shell.SysData sd = Shell.readSysfs();
             if (sd.ok) {
-                if (sd.voltMv > 0) s.voltMv = sd.voltMv;
+                if (sd.voltMv > 0) {
+                    s.voltMv = sd.voltMv;
+                    s.voltEst = false;
+                }
                 if (sd.curUa != 0 || s.curUa == 0) s.curUa = sd.curUa;
                 if (sd.tempTenth > 0) s.tempTenth = sd.tempTenth;
                 if (sd.ccUah > 0) s.ccUah = sd.ccUah;
@@ -297,7 +402,7 @@ public class BatteryReader {
                 s.sysCurUa = sd.curUa;
                 s.sysPowerMw = mw(s.sysVoltMv, s.sysCurUa);
                 if (sd.capacity > 0 && s.level <= 0) s.level = sd.capacity;
-                s.powerMw = s.sysPowerMw > 0 ? s.sysPowerMw : mw(s.voltMv, s.curUa);
+                s.powerMw = mw(s.voltMv, s.curUa);
                 sysVoltMv = sd.voltMv;
                 sysCurUa = sd.curUa;
                 sysTempTenth = sd.tempTenth;
@@ -317,9 +422,11 @@ public class BatteryReader {
             if (est != 0) {
                 s.curUa = est;
                 s.curEst = true;
-                if (s.voltMv > 0) s.powerMw = mw(s.voltMv, est);
             }
         }
+        // 1.2.6：功率统一在最后一处算，且只认本帧最终的电压和电流。
+        // 之前各分支各算一遍，估算出新电压后功率还挂在旧值上，读数就「不动」了。
+        s.powerMw = mw(s.voltMv, s.curUa);
         return s;
     }
 

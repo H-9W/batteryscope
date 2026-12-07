@@ -6,6 +6,7 @@ import android.content.IntentFilter;
 import android.os.BatteryManager;
 
 import com.batteryscope.app.Ui;
+import com.batteryscope.app.data.Units;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -363,7 +364,10 @@ public final class LiveStream {
         sb.append("read v < $D/voltage_now 2>/dev/null\n");
         sb.append("read t < $D/temp 2>/dev/null\n");
         sb.append("read g < $D/charge_counter 2>/dev/null\n");
-        sb.append("printf '%s|%s|%s|%s\\n' \"$c\" \"$v\" \"$t\" \"$g\"\n");
+        // 1.2.6：把 status 一起带回来。1.2.5 及以前没有这个字段，判单位时只能靠猜，
+        // 结果「放电 8 mA」会被误当成 mA 乘成 8 A。这里有充电状态，判据才站得住。
+        sb.append("read s < $D/status 2>/dev/null\n");
+        sb.append("printf '%s|%s|%s|%s|%s\\n' \"$c\" \"$v\" \"$t\" \"$g\" \"$s\"\n");
         sb.append("sleep 0.19\n");
         sb.append("done\n");
         return sb.toString();
@@ -376,29 +380,51 @@ public final class LiveStream {
         int b = line.indexOf('|', a + 1);
         int c = b < 0 ? -1 : line.indexOf('|', b + 1);
         if (b < 0 || c < 0) return false;
+        int d = line.indexOf('|', c + 1);
         try {
             long curRaw = Long.parseLong(line.substring(0, a).trim());
             long voltRaw = Long.parseLong(line.substring(a + 1, b).trim());
             long tempRaw = Long.parseLong(line.substring(b + 1, c).trim());
-            String ccStr = line.substring(c + 1).trim();
+            String rest = d < 0 ? line.substring(c + 1).trim() : line.substring(c + 1, d).trim();
             long ccRaw = 0;
             try {
-                ccRaw = Long.parseLong(ccStr);
+                ccRaw = Long.parseLong(rest);
             } catch (NumberFormatException ignored) {
             }
-            // Android 电源 HAL 规范：current_now 单位为 µA；少数 ROM 给 mA
-            long curUa = curRaw;
-            if (curRaw != 0 && Math.abs(curRaw) < 20000) curUa = curRaw * 1000L;
+            String status = d < 0 ? null : line.substring(d + 1).trim();
+            boolean charging = status != null
+                    && (status.contains("harg") || status.contains("ull"));
+            // 电压：µV（百万级）或 mV 都能认；超出锂电池物理范围的一律当没读到
             int voltMv = (int) (voltRaw > 10000 ? voltRaw / 1000L : voltRaw);
+            if (!Units.voltPlausible(voltMv)) voltMv = 0;
             int tempTenth = (int) (tempRaw >= 100 ? tempRaw : tempRaw * 10L);
-            if (voltMv < 0) voltMv = 0;
-            if (Math.abs(curUa) > 5_000_000L) curUa = 0;
-            append((int) curUa, voltMv, tempTenth, ccRaw);
+            // 1.2.6：单位不再靠「小于 20000 就乘 1000」，改走双向物理校验
+            refreshScreen();
+            int curUa = Units.toMicroAmp("live", curRaw, voltMv, screenNow, charging);
+            append(curUa, voltMv, tempTenth, ccRaw);
             return true;
         } catch (Throwable t) {
             return false;
         }
     }
+
+    /** 亮屏状态（1 秒缓存，判单位时只当参考，不必每帧查系统） */
+    private static void refreshScreen() {
+        long now = System.currentTimeMillis();
+        if (now - screenAt < 1000L) return;
+        screenAt = now;
+        try {
+            if (appCtx != null) {
+                android.os.PowerManager pm = (android.os.PowerManager)
+                        appCtx.getSystemService(Context.POWER_SERVICE);
+                screenNow = pm == null || pm.isInteractive();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static volatile long screenAt = 0;
+    private static volatile boolean screenNow = true;
 
     private static void sleep(long ms) {
         try {
@@ -426,17 +452,22 @@ public final class LiveStream {
     private static final class FrameworkSampler {
         private final Context ctx;
         private final BatteryManager bm;
+        private final android.os.PowerManager pm;
         private Intent lastIntent;
         private long lastAt;
+        private long lastScreenAt;
+        private boolean screenOn = true;
 
         FrameworkSampler(Context c) {
             this.ctx = c;
             this.bm = (BatteryManager) c.getSystemService(Context.BATTERY_SERVICE);
+            this.pm = (android.os.PowerManager) c.getSystemService(Context.POWER_SERVICE);
         }
 
         void sample() {
             int voltMv = 0;
             int tempTenth = 0;
+            boolean charging = false;
             try {
                 // 1.2.5：电池广播每秒最多取一次。5Hz 每帧都问一次系统太浪费，
                 // 电压/温度本来就只有 1Hz 级的变化，缓存不影响精度。
@@ -448,23 +479,38 @@ public final class LiveStream {
                 if (lastIntent != null) {
                     voltMv = lastIntent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
                     tempTenth = lastIntent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+                    int st = lastIntent.getIntExtra(BatteryManager.EXTRA_STATUS, 0);
+                    charging = st == BatteryManager.BATTERY_STATUS_CHARGING
+                            || st == BatteryManager.BATTERY_STATUS_FULL;
                 }
             } catch (Throwable ignored) {
+            }
+            if (!Units.voltPlausible(voltMv)) voltMv = 0;
+            // 1.2.6：亮屏状态每秒查一次，判电流单位时要用
+            long now = System.currentTimeMillis();
+            if (now - lastScreenAt > 1000L) {
+                lastScreenAt = now;
+                try {
+                    screenOn = pm == null || pm.isInteractive();
+                } catch (Throwable ignored) {
+                }
             }
             int curUa = 0;
             long cc = 0;
             try {
                 if (bm != null) {
                     int v = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
-                    if (v != Integer.MIN_VALUE) curUa = v;
-                    // 1.2.4：个别 ROM（ColorOS）按 mA 上报，91% 充电时只给 2 这种数；
-                    // 不换算会把 0.5 W 显示成 2 mW。小于 20 mA 一律按 mA 解释。
-                    if (curUa != 0 && Math.abs(curUa) < 20000) curUa *= 1000;
+                    if (v == Integer.MIN_VALUE || v == 0) {
+                        int avg = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE);
+                        if (avg != Integer.MIN_VALUE) v = avg;
+                    }
+                    // 1.2.6：不再「小于 20000 就乘 1000」。待机 8 mA 会被那条规则放大成 8 A，
+                    // 界面上的表现就是功率长期挂在几十瓦。
+                    curUa = Units.toMicroAmp("fw", v, voltMv, screenOn, charging);
                     cc = bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
                 }
             } catch (Throwable ignored) {
             }
-            if (voltMv < 1000 || voltMv > 60000) voltMv = 0;
             append(curUa, voltMv, tempTenth, cc);
         }
     }

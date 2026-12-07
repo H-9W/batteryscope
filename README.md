@@ -8,11 +8,11 @@
 
 <p>纯 Java 编写的 Android 电量 / 功耗监测工具。全中文界面，融 ColorOS 15 的柔和底色与 ColorOS 16 的液态玻璃，Root 与 Shizuku 双通道激活。</p>
 
-![Version](https://img.shields.io/badge/version-1.2.5-2EA043?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.2.6-2EA043?style=flat-square)
 ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white&style=flat-square)
 ![targetSdk](https://img.shields.io/badge/targetSdk-36-4285F4?style=flat-square)
-![Java](https://img.shields.io/badge/Java-13.0k%20lines-E76F00?logo=openjdk&logoColor=white&style=flat-square)
-![Size](https://img.shields.io/badge/APK-511%20KB-7C3AED?style=flat-square)
+![Java](https://img.shields.io/badge/Java-13.8k%20lines-E76F00?logo=openjdk&logoColor=white&style=flat-square)
+![Size](https://img.shields.io/badge/APK-519%20KB-7C3AED?style=flat-square)
 ![Deps](https://img.shields.io/badge/deps-none-6B7280?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-2EA043?style=flat-square)
 
@@ -73,7 +73,7 @@
 - **充电会话**：以系统「是否接着电源」为判据，插上自动开一条记录，拔掉收尾；充入电量优先取电荷计数器差值（没有该节点时按电流积分），峰值取最近 7 帧功率的**中位数**，避免系统偶发的一两帧电流毛刺被当成几十瓦；超过 30 W 且高于该次均值 3 倍的读数按「没测到」处理，升级时也会把历史里的异常峰值一并抹平；服务被杀或重启后用 `done=0` 的记录接着补完，不会把一次充电拆成两段。1.1.3 起额外记录电源类型（`EXTRA_PLUGGED`）与时间加权平均电压，详情页按 `%/h` 显示充入速度。
 - **桌面小组件**：`RemoteViews` + 画布自绘圆环位图（270° 弧、按电量取色），1.1.3 改为 4×2 横向玻璃卡（状态胶囊 + 功率 / 温度 + 脚注），深浅两套背景跟随主题；前台服务在采样时按 30 秒节流刷新，不必等系统 30 分钟的默认节拍。
 - **备份与恢复**：整份 JSON（`schema=2`，含日 / 小时汇总、排行、组件占比、充电记录与偏好，充电记录带电源类型与平均电压），写入 `MediaStore` 的「下载」目录；恢复前校验 `app` 与 `schema`，在事务里清空这几张表再整份导入，逐秒原始采样不受影响，旧版 `schema=1` 的备份也能导入。
-- **零依赖体积**：不使用 AndroidX / Material，全部框架原生 View 自绘，APK 仅 511 KB。
+- **零依赖体积**：不使用 AndroidX / Material，全部框架原生 View 自绘，APK 仅 519 KB。
 
 ## 工作原理
 
@@ -100,19 +100,20 @@ flowchart LR
 1. **实时读数**：`ACTION_BATTERY_CHANGED` + `BatteryManager`，免激活即可用。
 2. **激活后增强**：Root 读 `sysfs`（`/sys/class/power_supply/battery|bms|primary|Battery|maxfg`）；Shizuku 走 `IShizukuService.newProcess` 起的远程进程（`grep` 在系统侧完成，只回传需要的几十行）。实时数据由常驻进程流式送出，其余读数复用 75 秒缓存。
 3. **总量损耗**：优先 `charge_counter` 差值（µAh → mAh），无该节点时按电流积分。
-4. **功率**：`P = U × I`（mW），电流按 `current_now` 的 µA / mA 自动判定；展示取最近 3 秒均值。
+4. **功率**：`P = U × I`（mW），电流单位按「两种单位各算一次功率、看哪个落在物理合理带」双向判定（1.2.6 起，`data/Units.java`）；展示取最近 3 秒均值。
 5. **应用归因**：按采样间隔解析 `dumpsys batterystats -c`（1 秒间隔约每 5 秒一次，dump 本身有 200~400 ms 系统开销），按 UID 差分估算耗电，按天累计进 `drain_daily`；日 / 小时汇总走 `day_stat` / `hour_stat` 增量表。
 6. **容量健康度**：三路独立估算交叉核对 —— `charge_full / charge_full_design`（主判据，需激活）、「库仑计数 ÷ 当前百分比」（参考，会漂）、历史充电会话「充入量 ÷ 涨幅」（需有完整记录）；详情页「电池数据核对」把三路结果与可信度一起摊开。
 7. **充电记录**：插拔状态变化开 / 收一条 `charge` 行，采样时累计充入电量与时间加权平均功率、温度极值；单次超过 10 小时按截断处理。
 8. **小组件 / 桌面图标刷新**：前台服务每次采样顺带检查，距上次推送 ≥ 30 秒就重建一次 `RemoteViews`；小组件自身也有 30 分钟的系统兜底更新。已固定桌面快捷方式时同时刷新它的标题文字（`ShortcutManager.updateShortcuts`）。
-9. **报告回看**（1.2.1）：`HtmlExport.write` 在写下载目录的同时，把**字节完全相同**的一份写到 `filesDir/last_report.html`，并把文件名 / 时间 / 大小记进 `Prefs`；「导出数据」页三级预览用 `WebView` 加载 `file://`，报告是自包含 HTML（图片、CSS 全内联），断网也能看。「清除记录」只删这份副本与三个 `Prefs` 键，下载目录里导出的文件不动。
+9. **导出**（1.2.1 起为 HTML，1.2.6 起三种格式）：`HtmlExport.write` 写自包含 HTML 报告，同时在 `filesDir` 留一份**字节完全相同**的副本供应用内 `WebView` 预览；`DataExport` 另外提供 CSV（UTF-8 BOM，一行一条采样）与 JSON（结构化汇总 + 明细）。三者都落在「下载/电量检测导出/」，文件名带日期时间，互不覆盖。「清除记录」只删预览副本与三个 `Prefs` 键，下载目录里导出的文件不动。
 10. **背景玻璃**（1.2.2）：按需求移除模糊强度滑杆与偏好项，背景统一按 `Backdrop.FIXED_STRENGTH = 0.55` 重建（1/8 分辨率 + 三次盒式模糊，约 26px 视觉半径），换主题或尺寸变化时重算。
 
 ## 下载
 
 | 版本 | 日期 | APK | 大小 | 本次要点 |
 | --- | --- | --- | --- | --- |
-| **v1.2.5**（最新） | 2026-12-06 | [BatteryScope-1.2.5.apk](../../releases/download/v1.2.5/BatteryScope-1.2.5.apk) | 511 KB | 多核验证默认开启并更严格：四路互校，任两路吻合才算通过，只有一路有数时明确标「单源 · 未交叉验证」；电荷计数器按格跳的机型不再把量化台阶算成好几瓦的假功率；常规模式电压用实测值自校准并做温度补偿、电流反推加平滑；内置系统 UID 名称表，无名 UID 不再显示成「UID 1002」；Root / Shizuku 命令加只读白名单闸门 |
+| **v1.2.6**（最新） | 2026-12-07 | [BatteryScope-1.2.6.apk](../../releases/download/v1.2.6/BatteryScope-1.2.6.apk) | 519 KB | 修掉「功率 / 电流 / 电压一直不动」与「一直很高 / 很低」：电流单位改为按功率物理合理带双向判定（旧规则「小于 20000 就当 mA」会把待机 8 mA 放大成 8 A）、旧电流缓存超过 15 秒作废、反推窗口从 96 秒拉到 10 分钟、常规模式电压引入负载压降；四路校验改成取互相吻合的最大一组再平均，功率低于 / 高于物理限值直接判坏帧；导出新增 CSV 与 JSON，HTML 报告加「数据质量」与功率走势图；采样表补记电源类型与估算标记 |
+| v1.2.5 | 2026-12-06 | [BatteryScope-1.2.5.apk](../../releases/download/v1.2.5/BatteryScope-1.2.5.apk) | 511 KB | 多核验证默认开启并更严格：四路互校，任两路吻合才算通过，只有一路有数时明确标「单源 · 未交叉验证」；电荷计数器按格跳的机型不再把量化台阶算成好几瓦的假功率；常规模式电压用实测值自校准并做温度补偿、电流反推加平滑；内置系统 UID 名称表，无名 UID 不再显示成「UID 1002」；Root / Shizuku 命令加只读白名单闸门 |
 | v1.2.4 | 2026-12-06 | [BatteryScope-1.2.4.apk](../../releases/download/v1.2.4/BatteryScope-1.2.4.apk) | 507 KB | 常规模式补齐应用排行：给一次「使用情况访问」就按前台时长把实测总损耗分摊到各应用，分摊总和严格等于总损耗；Root / Shizuku 随时可叠加并自动切换成 UID 级真值；新增「系统与待机」行与「锁定常规模式」开关 |
 | v1.2.3 | 2026-12-06 | [BatteryScope-1.2.3.apk](../../releases/download/v1.2.3/BatteryScope-1.2.3.apk) | 507 KB | 常规模式：不 Root、不装 Shizuku，只给系统正常授权也能完整跑；框架没有电流时用电荷计数器反推、没有有效电压时按电量曲线估算并标「≈」；设置里常规模式成为默认，新增后台保活一键白名单；无 Root 时健康度走两路估算 |
 | v1.2.2 | 2026-12-06 | [BatteryScope-1.2.2.apk](../../releases/download/v1.2.2/BatteryScope-1.2.2.apk) | 503 KB | 全厂商适配：电池节点改为「常见目录 + 整目录扫描」，电压/电流/温度/容量支持多套命名，容量与循环从 bms 补读，Root 超时自动重试；厂商保活提示覆盖三星、魅族、红魔/努比亚、摩托罗拉、索尼、华硕、联想、中兴、传音、Pixel、Nothing；按需求移除「玻璃模糊强度」设置与相关文案 |
@@ -131,12 +132,12 @@ flowchart LR
 
 **1. 安装**
 
-从上方下载表取 `BatteryScope-1.2.5.apk`（或走 [Releases](../../releases/latest) 取最新版），用文件管理器直接安装（ColorOS / OriginOS 需允许「安装未知应用」）。
+从上方下载表取 `BatteryScope-1.2.6.apk`（或走 [Releases](../../releases/latest) 取最新版），用文件管理器直接安装（ColorOS / OriginOS 需允许「安装未知应用」）。
 
 ADB 安装注意：ColorOS 会拦截普通 `adb install`（`OPLUS_ADB_INSTALL_CANCEL`），可用 Root 通道：
 
 ```bash
-adb push BatteryScope-1.2.5.apk /data/local/tmp/bs.apk
+adb push BatteryScope-1.2.6.apk /data/local/tmp/bs.apk
 adb shell "su -c 'pm install -r -d --user 0 /data/local/tmp/bs.apk'"
 ```
 
@@ -157,7 +158,8 @@ adb shell "su -c 'pm install -r -d --user 0 /data/local/tmp/bs.apk'"
 
 | 版本 | 日期 | 主要变化 |
 | --- | --- | --- |
-| **v1.2.5** | 2026-12-06 | 多核验证加严（`PowerVerify`）：`Result` 新增 `agree` / `single` / `trustedMw`，`verify()` 统计「偏差 ≤15% 的通道对」数量，任两路吻合才判通过、没有任何一对吻合时把最坏偏差从 15% 抬到 20% 防止「百分比好看但没交叉验证」；只有一路有数时置 `single`，UI 明确写「单源 1/4 · 未交叉验证」并转橙。新增两处真实性闸门：电荷计数器按格跳变的机型（MTK / OPPO 系常见 1 mAh、5 mAh、10 mAh 格），`integ()` 用相邻样本差的中位数估出格值，窗口内变化不足 3 格就不给数，避免 24 秒短窗把一格台阶算成好几瓦；单路读数超过 25 W（充电 130 W）直接判为量化跳变/单位错位，该路留空。A 路不再回退到 sysfs 计数器，否则 A / C / D 是同一曲线的三个分身，会假装「三路吻合」。常规模式准确性：`BatteryReader` 新增 `voltCalMv` 实测锚点自校准（EMA 0.9/0.1，限幅 ±120 mV，单次差 >200 mV 不学）+ 温度补偿（`(℃-25)×1.2`，限幅 ±30 mV，最终 clamp 3200–4400 mV），`curveMv()` 抽出原始曲线；电流反推门槛 700→800 µAh、窗口 8→10 s，结果走 EMA（新 45% / 旧 55%，比值超出 0.5–2 直接切换），计数器回跳 >500000 µAh 时清空平滑值。应用识别：新增 `data/Aid.java`（约 65 个 AID 名称 + `isSystemUid` / `shortOf`），`IconLoader.resolve` 在拿不到应用名时按 AID 兜底，`BaseUsage` 的 `UID_SYSTEM` 改为 `Aid.SYSTEM_IDLE`，单列门槛 60→15 秒、上限 40→60 行、加 8 秒结果缓存。安全性：`Shell.runAsRootOrShizuku` / `dump` / `batteryStatsCsv` 统一过 `readOnly()` 白名单闸门，只放行 `2>/dev/null` 这一种重定向，按词拦截 `rm/mv/cp/dd/chmod/chown/mount/setprop/insmod/mkfs/tee/install/pm/am/settings/su/sh/bash` 等，管道只允许接 `head/tail/grep/wc/sort/awk/cut/tr`，命令体必须落在 `/sys/`、`/proc/`、`id`、`dumpsys` 上；`blockedCount()` 记录被拦次数（正常应恒为 0）。流畅性：`FrameworkSampler` 的电池广播 1 秒缓存一次，5Hz 采样不再每帧都查系统。概览数值改为单行 + 自动缩字，窄屏上「≈999 mW」不再被卡片裁掉；缺数据的通道按「需 Root / 节点未取到 / 无读数 / 计数器跳变」分别说明 |
+| **v1.2.6** | 2026-12-07 | 修复三个通道（Root / Shizuku / 常规）下功率、电流、电压「一直不动」与「一直很高 / 很低」。根因与改法：①电流单位判定从单向规则改为双向物理校验 —— 新增 `data/Units.java`，同一个原始值按 µA / mA 各算一次功率，用「整机功率物理合理带」（亮屏 0.15–22 W、息屏 0.004–8 W、充电 0.3–130 W）判断哪个站得住脚，两种都说得通时沿用该通道上次的结论并带 5 分钟时效，两条硬边界（≥20000 必为 µA、<100 必为 mA）兜底；`LiveStream.parse` / `FrameworkSampler` / `Shell.readSysfs` / `BatteryReader` 全部改走它，并给 LiveStream 脚本加读 `status`，判单位时才知道是不是在充电。②电流卡死：`cachedUa` 原来无时效且无条件赋值，某帧拿不到电流就无限期沿用，现在带 `cachedUaAt`，超过 15 秒作废；`estimateCurrentUa` 改为扫描 20 秒–10 分钟整段历史，挑「差值够一格且距现在最近」的样本，门槛用 `stepUah()`（相邻样本差中位数）动态取；`pushCc` 加 1.5 秒去重、`H_N` 24→160（窗口 96 秒→10 分钟），OPPO 那种一格 5 mAh 的机型才等得到变化。③电压：`estimateVoltMv` 增加负载压降项（内阻 0.11 Ω，放电 −I·R、充电 +0.6·I·R，限幅 260 mV），常规模式不再只随整数百分比动。④通道优先级：实时流已给出的这一帧不再被 75 秒缓存覆盖回去；`BatteryReader.clearSysCache()` 在通道切换时清空缓存，锁定常规模式时同时 `LiveStream.unpin()`，避免常规模式里混进特权通道的读数。校验（`PowerVerify`）：`pickTrusted` 改为在四路里找「任意两两都吻合」的最大组（位掩码穷举 + `mutuallyAgree`）再取平均，一路假高不会把整组带偏；新增功率下限闸门（充电 8 mW、亮屏 15 mW、息屏 5 mW，低于即判坏帧）与 `unitClash`（两路直读差 100 倍以上标「单位可能没对上」）、`groupSize` / `rejected` 字段。导出（新增 `data/DataExport.java`）：除 HTML 外新增 CSV（UTF-8 BOM，一行一条采样，14 列）与 JSON（带 units / summary / days / apps / components / charges / samples）；HTML 报告加「数据质量」一节（覆盖度、估算占比、连续重复读数、采样断档、量级异常）与最近 120 条的内联 SVG 功率走势；数据库升 v6，采样表补 `plug` / `est` 两列，导出时能如实区分电源类型与实测 / 估算。设置页导出入口与导出页改成三格式卡片，健康数据的 Shizuku 通道也放开 sysfs 深读（B 路不再是「节点未取到」） |
+| v1.2.5 | 2026-12-06 | 多核验证加严（`PowerVerify`）：`Result` 新增 `agree` / `single` / `trustedMw`，`verify()` 统计「偏差 ≤15% 的通道对」数量，任两路吻合才判通过、没有任何一对吻合时把最坏偏差从 15% 抬到 20% 防止「百分比好看但没交叉验证」；只有一路有数时置 `single`，UI 明确写「单源 1/4 · 未交叉验证」并转橙。新增两处真实性闸门：电荷计数器按格跳变的机型（MTK / OPPO 系常见 1 mAh、5 mAh、10 mAh 格），`integ()` 用相邻样本差的中位数估出格值，窗口内变化不足 3 格就不给数，避免 24 秒短窗把一格台阶算成好几瓦；单路读数超过 25 W（充电 130 W）直接判为量化跳变/单位错位，该路留空。A 路不再回退到 sysfs 计数器，否则 A / C / D 是同一曲线的三个分身，会假装「三路吻合」。常规模式准确性：`BatteryReader` 新增 `voltCalMv` 实测锚点自校准（EMA 0.9/0.1，限幅 ±120 mV，单次差 >200 mV 不学）+ 温度补偿（`(℃-25)×1.2`，限幅 ±30 mV，最终 clamp 3200–4400 mV），`curveMv()` 抽出原始曲线；电流反推门槛 700→800 µAh、窗口 8→10 s，结果走 EMA（新 45% / 旧 55%，比值超出 0.5–2 直接切换），计数器回跳 >500000 µAh 时清空平滑值。应用识别：新增 `data/Aid.java`（约 65 个 AID 名称 + `isSystemUid` / `shortOf`），`IconLoader.resolve` 在拿不到应用名时按 AID 兜底，`BaseUsage` 的 `UID_SYSTEM` 改为 `Aid.SYSTEM_IDLE`，单列门槛 60→15 秒、上限 40→60 行、加 8 秒结果缓存。安全性：`Shell.runAsRootOrShizuku` / `dump` / `batteryStatsCsv` 统一过 `readOnly()` 白名单闸门，只放行 `2>/dev/null` 这一种重定向，按词拦截 `rm/mv/cp/dd/chmod/chown/mount/setprop/insmod/mkfs/tee/install/pm/am/settings/su/sh/bash` 等，管道只允许接 `head/tail/grep/wc/sort/awk/cut/tr`，命令体必须落在 `/sys/`、`/proc/`、`id`、`dumpsys` 上；`blockedCount()` 记录被拦次数（正常应恒为 0）。流畅性：`FrameworkSampler` 的电池广播 1 秒缓存一次，5Hz 采样不再每帧都查系统。概览数值改为单行 + 自动缩字，窄屏上「≈999 mW」不再被卡片裁掉；缺数据的通道按「需 Root / 节点未取到 / 无读数 / 计数器跳变」分别说明 |
 | **v1.2.4** | 2026-12-06 | 常规模式也能出应用排行：新增 `BaseUsage`，用 `UsageStatsManager` 的包级前台时长，把电荷计数器实测的总损耗按比例分摊（App 池 88%，其余归「系统与待机」），分摊总和恒等于总损耗；有 Root / Shizuku 时仍优先 `batterystats` 的 UID 级真值。设置新增「锁定常规模式」，锁定后连 `su` 探测都不做，方便在装了 Root 的机器上验证常规链路。常规模式的排行页按亮屏时长估一个屏幕功耗份额，其余归「其他」，组件图例合计与总损耗对齐；排行口径文案随通道自动切换并标注估算 |
 | **v1.2.3** | 2026-12-06 | 常规模式成为默认状态：`BatteryReader` 在 `CURRENT_NOW/AVERAGE` 为 0 时，用 `CHARGE_COUNTER` 的 15–90 秒变化率反推电流（`ΔµAh × 3600 / Δs`，门槛 700 µAh 抗量化），`EXTRA_VOLTAGE` 无效时按锂电池 OCV 曲线 + 充电抬升估算电压；推算值在概览与详情标「≈」，两者都没有时显示 `--` 而不是假 0。`Shell.note` 与所有「未激活」文案改为「常规模式」，Root / Shizuku 变成可选增强；新增「后台保活」行（`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`）。无 Root 时 `BatteryAudit` 仍用「电量仓比例 + 充电会话」两路估算并说明第三路不可用 |
 | **v1.2.2** | 2026-12-06 | 全厂商适配：`Shell.probeSysDir` 先试 battery/bms/primary/maxfg/sec-battery 等常见目录，找不到就扫 `/sys/class/power_supply/*`；`readSysfs` 对电压（voltage_now/voltage_avg/voltage/vbat）、电流（current_now/current_avg/current/ibat）、温度、电荷支持别名，容量与循环从 bms 补读；Root 通道加超时重试。厂商保活提示扩到三星 / 魅族 / 红魔 / 努比亚 / 摩托罗拉 / 索尼 / 华硕 / 联想 / 中兴 / 传音 / Pixel / Nothing，未识别品牌走通用方案（苹果 iOS 不在支持范围）。按需求移除「玻璃模糊强度」设置、滑杆与偏好/备份字段，背景固定 `0.55` 强度。保留上一轮修复：二级页底部留白、导出副本退回 `cacheDir`、多核缺数原因按真实窗口说明 |
@@ -180,7 +182,7 @@ adb shell "su -c 'pm install -r -d --user 0 /data/local/tmp/bs.apk'"
 ```powershell
 # 需要：JDK（17+）、Android SDK（platform android-36、build-tools 36.0.0）
 pwsh -File .\build.ps1
-# 产物：dist\电量检测系统-1.2.5.apk
+# 产物：dist\电量检测系统-1.2.6.apk
 ```
 
 > 构建脚本含中文，需用 PowerShell 7（`pwsh`）执行；Windows PowerShell 5.1 会按 ANSI 读取脚本导致解析失败。
@@ -212,7 +214,7 @@ keytool -genkeypair -keystore tools/batteryscope.keystore -alias batteryscope \
 │  └─ src/com/batteryscope/app/
 │     ├─ App C Prefs Ui Fmt Version
 │     ├─ core/  Shell（Root/Shizuku 双通道）ShizukuBridge LiveStream RootManager
-│     ├─ data/  Snap BatteryReader BsParser Db Repo StatsEngine PowerVerify HtmlExport ChargeTracker Backup
+│     ├─ data/  Snap BatteryReader Units BsParser Db Repo StatsEngine PowerVerify HtmlExport DataExport ChargeTracker Backup
 │     ├─ svc/   MonitorService（前台采样）BootReceiver OverlayCapsule（桌面胶囊）WidgetProvider WidgetPush（桌面小组件）
 │     └─ ui/    MainActivity Backdrop BackdropView Blur GlassCard RingGauge LiveChart
 │               BarChart StackBar RankBar NavBar Chips Slide Shapes IconLoader Page
@@ -220,7 +222,7 @@ keytool -genkeypair -keystore tools/batteryscope.keystore -alias batteryscope \
 └─ docs/                         使用说明、导出样例、截图、仓库横幅
 ```
 
-代码规模：58 个 Java 文件、约 13,000 行，`minSdk 26` / `targetSdk 36`，包名 `com.batteryscope.app`，APK 511 KB。
+代码规模：60 个 Java 文件、约 13,800 行，`minSdk 26` / `targetSdk 36`，包名 `com.batteryscope.app`，APK 519 KB。
 
 ## 已知限制
 

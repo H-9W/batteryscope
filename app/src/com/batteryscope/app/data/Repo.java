@@ -130,6 +130,11 @@ public class Repo {
                 v.put("chg", s.charging ? 1 : 0);
                 v.put("scr", s.screenOn ? 1 : 0);
                 v.put("pkg", s.topPkg);
+                // 1.2.6：电源类型与「是不是估算出来的」一起落库。
+                // 以前导出时这两个字段永远是空的，CSV 里「供电来源」全显示「电池」，
+                // 估算值也没法区分，等于把推算结果当实测给了用户。
+                v.put("plug", s.plugged ? s.plug : 0);
+                v.put("est", (s.curEst ? 1 : 0) | (s.voltEst ? 2 : 0));
                 db.insertWithOnConflict("sample", null, v, SQLiteDatabase.CONFLICT_REPLACE);
                 accumulate(db, prev, s);
                 if (++insertsSincePruge >= 240) {
@@ -225,7 +230,7 @@ public class Repo {
     public Snap lastSample() {
         SQLiteDatabase db = helper.getReadableDatabase();
         Snap s = null;
-        Cursor c = db.rawQuery("SELECT ts,level,volt,cur,temp,cc,pw,chg,scr,pkg FROM sample " +
+        Cursor c = db.rawQuery("SELECT ts,level,volt,cur,temp,cc,pw,chg,scr,pkg,plug,est FROM sample " +
                 "ORDER BY ts DESC LIMIT 1", null);
         if (c.moveToFirst()) {
             s = read(c);
@@ -246,13 +251,19 @@ public class Repo {
         s.charging = c.getInt(7) == 1;
         s.screenOn = c.getInt(8) == 1;
         s.topPkg = c.getString(9);
+        // 1.2.6：新增两列。老库升级后这两个字段是 0，读出来就是「未记录」，不会污染历史数据
+        s.plug = c.getInt(10);
+        s.plugged = s.plug != 0;
+        int est = c.getInt(11);
+        s.curEst = (est & 1) != 0;
+        s.voltEst = (est & 2) != 0;
         return s;
     }
 
     public List<Snap> samples(long from, long to, int limit) {
         List<Snap> out = new ArrayList<>();
         SQLiteDatabase db = helper.getReadableDatabase();
-        Cursor c = db.rawQuery("SELECT ts,level,volt,cur,temp,cc,pw,chg,scr,pkg FROM sample " +
+        Cursor c = db.rawQuery("SELECT ts,level,volt,cur,temp,cc,pw,chg,scr,pkg,plug,est FROM sample " +
                 "WHERE ts>=? AND ts<=? ORDER BY ts ASC LIMIT " + limit, new String[]{
                 String.valueOf(from), String.valueOf(to)});
         while (c.moveToNext()) out.add(read(c));
@@ -264,7 +275,7 @@ public class Repo {
     public List<Snap> samplesDesc(long from, long to, int limit) {
         List<Snap> out = new ArrayList<>();
         SQLiteDatabase db = helper.getReadableDatabase();
-        Cursor c = db.rawQuery("SELECT ts,level,volt,cur,temp,cc,pw,chg,scr,pkg FROM sample " +
+        Cursor c = db.rawQuery("SELECT ts,level,volt,cur,temp,cc,pw,chg,scr,pkg,plug,est FROM sample " +
                 "WHERE ts>=? AND ts<=? ORDER BY ts DESC LIMIT " + limit, new String[]{
                 String.valueOf(from), String.valueOf(to)});
         while (c.moveToNext()) out.add(read(c));

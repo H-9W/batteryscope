@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper;
 public class Db extends SQLiteOpenHelper {
 
     private static final String NAME = "batteryscope.db";
-    private static final int VERSION = 5;
+    private static final int VERSION = 6;
     private static Db inst;
 
     public static synchronized Db get(Context c) {
@@ -22,7 +22,8 @@ public class Db extends SQLiteOpenHelper {
     @Override
     public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE sample(ts INTEGER PRIMARY KEY, level INTEGER, volt INTEGER," +
-                " cur INTEGER, temp INTEGER, cc INTEGER, pw INTEGER, chg INTEGER, scr INTEGER, pkg TEXT)");
+                " cur INTEGER, temp INTEGER, cc INTEGER, pw INTEGER, chg INTEGER, scr INTEGER, pkg TEXT," +
+                " plug INTEGER DEFAULT 0, est INTEGER DEFAULT 0)");
         db.execSQL("CREATE TABLE drain_daily(day TEXT, uid INTEGER, pkg TEXT, mah REAL," +
                 " PRIMARY KEY(day, uid))");
         db.execSQL("CREATE TABLE comp_daily(day TEXT, comp TEXT, mah REAL, PRIMARY KEY(day, comp))");
@@ -64,6 +65,23 @@ public class Db extends SQLiteOpenHelper {
         if (oldVersion < 3) createCharge(db);
         if (oldVersion < 4) clampPeaks(db);
         if (oldVersion < 5) addChargeDetail(db);
+        if (oldVersion < 6) addSampleMeta(db);
+    }
+
+    /**
+     * 1.2.6 数据升级：采样表补上「电源类型」与「是否估算」两列。
+     * 导出 CSV / JSON 时才能如实写出这一条是实测还是推算，而不是把估算值混在实测里。
+     * 老数据补 0（未记录），读取时按「未知」处理。
+     */
+    private void addSampleMeta(SQLiteDatabase db) {
+        try {
+            db.execSQL("ALTER TABLE sample ADD COLUMN plug INTEGER DEFAULT 0");
+        } catch (Throwable ignored) {
+        }
+        try {
+            db.execSQL("ALTER TABLE sample ADD COLUMN est INTEGER DEFAULT 0");
+        } catch (Throwable ignored) {
+        }
     }
 
     /**

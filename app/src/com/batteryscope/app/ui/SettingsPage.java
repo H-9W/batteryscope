@@ -212,7 +212,7 @@ public class SettingsPage extends Page {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         bpl.topMargin = Ui.dp(8);
         dc.addView(btns, bpl);
-        TextView expHint = Ui.tv(ctx, "「导出数据」里能看到报告包含哪些内容、导出 HTML，"
+        TextView expHint = Ui.tv(ctx, "「导出数据」里能看到报告包含哪些内容，导出 HTML / CSV / JSON 三种格式，"
                 + "还能直接打开上一次导出的报告（应用内查看，不用去下载目录翻），"
                 + "导出文件统一在「下载/电量检测导出/」。", 11.5f, Ui.REG, C.text3);
         expHint.setLineSpacing(Ui.dpf(3), 1f);
@@ -412,6 +412,19 @@ public class SettingsPage extends Page {
                     public void run() {
                         Prefs.forceBase(!Prefs.forceBase());
                         Shell.detect(false);
+                        // 1.2.6：锁定后把已经跑起来的实时流也停掉，不然特权会话继续供货，
+                        // 常规模式下会混进 Root / Shizuku 的读数
+                        if (Prefs.forceBase()) {
+                            try {
+                                com.batteryscope.app.core.LiveStream.unpin();
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        // 切通道后旧缓存一律作废，避免 B 路拿着上一段通道的旧值冒充本帧数据
+                        try {
+                            com.batteryscope.app.data.BatteryReader.clearSysCache();
+                        } catch (Throwable ignored) {
+                        }
                         rebuildActivation();
                         rebuildData();
                         host.toast(Prefs.forceBase() ? "已锁定常规模式" : "已解锁，下次刷新可用增强通道");

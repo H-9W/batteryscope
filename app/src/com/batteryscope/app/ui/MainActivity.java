@@ -37,6 +37,7 @@ import com.batteryscope.app.core.Shell;
 import com.batteryscope.app.core.RootManager;
 import com.batteryscope.app.core.ShizukuBridge;
 import com.batteryscope.app.data.Backup;
+import com.batteryscope.app.data.DataExport;
 import com.batteryscope.app.data.HtmlExport;
 import com.batteryscope.app.data.Snap;
 import com.batteryscope.app.svc.MonitorService;
@@ -695,17 +696,27 @@ public class MainActivity extends Activity {
 
     /** 导出完成后回调（导出数据页用来自动刷新「上一次报告」） */
     public void exportHtmlThen(final Runnable done) {
-        toast("正在导出 HTML…");
+        exportDataThen(DataExport.KIND_HTML, done);
+    }
+
+    /** 1.2.6：HTML / CSV / JSON 三种导出走同一条后台链路，失败原因原样回显 */
+    public void exportDataThen(final String kind, final Runnable done) {
+        String label = DataExport.KIND_CSV.equals(kind) ? "CSV"
+                : (DataExport.KIND_JSON.equals(kind) ? "JSON" : "HTML");
+        toast("正在导出 " + label + "…");
         new Thread(new Runnable() {
             @Override
             public void run() {
                 final String path;
                 try {
-                    path = HtmlExport.write(MainActivity.this);
+                    long t0 = System.currentTimeMillis();
+                    path = DataExport.write(MainActivity.this, kind);
+                    long cost = System.currentTimeMillis() - t0;
                     main.post(new Runnable() {
                         @Override
                         public void run() {
-                            toast("已导出：" + path);
+                            toast("已导出 " + label + "：" + path
+                                    + (cost > 1200 ? "（" + (cost / 1000) + " 秒）" : ""));
                             if (done != null) done.run();
                         }
                     });
@@ -719,7 +730,7 @@ public class MainActivity extends Activity {
                     });
                 }
             }
-        }, "html-export").start();
+        }, "data-export").start();
     }
 
     /** 应用内打开导出的 HTML（三级页面，WebView），不跳系统浏览器 */

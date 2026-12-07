@@ -147,6 +147,13 @@ public final class HtmlExport {
         kpi(sb, "采样记录", String.valueOf(totalSamples), "全库累计，每 " + intervalSec() + " 秒一条");
         sb.append("</section>\n");
 
+        // 1.2.6：新增「数据质量」一节。这一节不展示漂亮数字，只回答一个实际问题：
+        // 这份报告里的数据能不能用？有没有断档、有没有估出来的、有没有连续重复的死值。
+        quality(sb, samples, today);
+
+        // 功率曲线（最近 120 条采样的走势，纯内联 SVG，不依赖任何外部资源）
+        spark(sb, samples);
+
         // 今日逐小时
         sb.append("<section class=\"card\">\n<h2>今日逐小时</h2>\n");
         if (today == null || todayMah <= 0.01) {
@@ -317,6 +324,106 @@ public final class HtmlExport {
                 .append("</span><span class=\"kpi-sub\">").append(esc(sub)).append("</span></div>\n");
     }
 
+    // ---------------------------------------------------------------- 1.2.6 数据质量
+
+    private static void quality(StringBuilder sb, List<Snap> samples, Repo.DayBar today) {
+        sb.append("<section class=\"card\">\n<h2>数据质量</h2>\n");
+        int n = samples.size();
+        if (n < 2) {
+            sb.append("<p class=\"muted\">采样记录不足两条，还看不出数据质量。让服务多跑一会儿再导出。</p>\n</section>\n");
+            return;
+        }
+        long now = samples.get(0).ts;
+        long oldest = samples.get(n - 1).ts;
+        long span = Math.max(1, now - oldest);
+
+        // 平均采样间隔（取中位数，个别断档不会把平均值拉爆）
+        long[] gaps = new long[Math.min(n - 1, 400)];
+        int gc = 0;
+        for (int i = 1; i < n && gc < gaps.length; i++) {
+            gaps[gc++] = Math.abs(samples.get(i - 1).ts - samples.get(i).ts);
+        }
+        java.util.Arrays.sort(gaps, 0, gc);
+        long medGap = gc > 0 ? gaps[gc / 2] : 0;
+
+        int voltOk = 0, curOk = 0, est = 0, repeat = 0, holes = 0, spikes = 0;
+        double vMin = 1e9, vMax = 0, pSum = 0, pMax = 0;
+        for (int i = 0; i < n; i++) {
+            Snap s = samples.get(i);
+            if (s.voltMv > 0) {
+                voltOk++;
+                vMin = Math.min(vMin, s.voltMv);
+                vMax = Math.max(vMax, s.voltMv);
+            }
+            if (s.curUa != 0) curOk++;
+            if (s.curEst || s.voltEst) est++;
+            pSum += s.powerMw;
+            pMax = Math.max(pMax, s.powerMw);
+            // 连续两条的电压电流一模一样 → 这一段时间读数没更新过
+            if (i > 0) {
+                Snap prev = samples.get(i - 1);
+                if (s.voltMv == prev.voltMv && s.curUa == prev.curUa && s.voltMv > 0) repeat++;
+                if (Math.abs(s.ts - prev.ts) > Math.max(3 * Math.max(medGap, 1000L), 3000L)) holes++;
+            }
+            double ceil = s.charging ? 130000 : 25000;
+            if (s.powerMw > ceil) spikes++;
+        }
+        double avgMw = pSum / n;
+
+        kv(sb, "采样条数", n + " 条 · 覆盖 " + Fmt.dur(span));
+        kv(sb, "平均间隔", medGap > 0 ? (medGap / 1000.0) + " 秒（设定值）" : "—");
+        kv(sb, "电压覆盖", pct(voltOk, n) + " · " + (vMax > 0
+                ? Fmt.volt((int) vMin) + " – " + Fmt.volt((int) vMax) : "无实测电压"));
+        kv(sb, "电流覆盖", pct(curOk, n) + "（0 表示这一条没取到电流）");
+        kv(sb, "估算占比", pct(est, n) + "（电流或电压由电荷计数器推算）");
+        kv(sb, "平均功率", Fmt.power(avgMw / 1000.0) + " · 峰值 " + Fmt.power(pMax / 1000.0));
+        kv(sb, "连续重复读数", pct(repeat, n) + (repeat * 4 > n
+                ? " ← 偏高，说明有通道长时间没刷新" : "（正常）"));
+        kv(sb, "采样断档", holes + " 处（间隔超过正常值 3 倍）");
+        kv(sb, "量级异常", spikes + " 条（功率超出物理上限，已计入校验但保留原始记录）");
+        if (today != null && today.samples > 0) {
+            kv(sb, "今日采样", today.samples + " 条 · 电量 "
+                    + Math.round(today.pctStart) + "% → " + Math.round(today.pctEnd) + "%");
+        }
+        sb.append("<p class=\"muted\">「连续重复读数」是 1.2.6 新增的自检项：")
+                .append("如果它明显偏高，说明某个通道的读数没有跟着实际情况变化，")
+                .append("换用 CSV 导出可以逐条核对原始数值。</p>\n");
+        sb.append("</section>\n");
+    }
+
+    /** 最近 120 条采样的功率走势（内联 SVG） */
+    private static void spark(StringBuilder sb, List<Snap> samples) {
+        int n = Math.min(samples.size(), 120);
+        if (n < 6) return;
+        double max = 1;
+        double[] p = new double[n];
+        for (int i = 0; i < n; i++) {
+            p[i] = samples.get(n - 1 - i).powerMw;      // samples 是倒序，这里换成正序
+            max = Math.max(max, p[i]);
+        }
+        sb.append("<section class=\"card\">\n<h2>功率走势</h2>\n");
+        sb.append("<svg class=\"spark\" viewBox=\"0 0 320 90\" preserveAspectRatio=\"none\">\n");
+        sb.append("<polyline fill=\"none\" stroke=\"var(--accent)\" stroke-width=\"1.6\" points=\"");
+        for (int i = 0; i < n; i++) {
+            double x = n == 1 ? 0 : i * 320.0 / (n - 1);
+            double y = 88 - Math.min(84, p[i] / max * 84);
+            sb.append(String.format(java.util.Locale.US, "%.1f,%.1f ", x, y));
+        }
+        sb.append("\"/>\n</svg>\n");
+        sb.append("<p class=\"muted\">最近 ").append(n).append(" 条 · 纵轴上限 ")
+                .append(esc(Fmt.power(max / 1000.0))).append(" · 横轴从旧到新</p>\n</section>\n");
+    }
+
+    private static void kv(StringBuilder sb, String label, String value) {
+        sb.append("<div class=\"kv\"><span>").append(esc(label)).append("</span><b>")
+                .append(esc(value)).append("</b></div>\n");
+    }
+
+    private static String pct(int part, int all) {
+        if (all <= 0) return "—";
+        return Math.round(part * 100.0 / all) + "%";
+    }
+
     private static String channelName() {
         try {
             if (Shell.mode() == Shell.Mode.ROOT) return "Root";
@@ -465,6 +572,11 @@ public final class HtmlExport {
                     + ".theme-btn{position:fixed;right:14px;top:14px;z-index:9;padding:6px 12px;"
                     + "border-radius:12px;border:1px solid var(--line);background:var(--card);"
                     + "color:var(--txt2);font-size:12px;cursor:pointer}\n"
+                    + ".kv{display:flex;justify-content:space-between;align-items:baseline;gap:12px;"
+                    + "padding:7px 0;border-bottom:1px solid var(--line);font-size:12.5px;color:var(--txt2)}\n"
+                    + ".kv b{font-weight:600;color:var(--txt);font-variant-numeric:tabular-nums;"
+                    + "text-align:right}\n"
+                    + ".spark{display:block;width:100%;height:110px;margin:4px 0 2px}\n"
                     + "[data-theme=light]{--bg:#f4f6fa;--card:#ffffff;--txt:#0f1115;--txt2:#5c6270;"
                     + "--txt3:#8a909c;--line:#e6e9f0;--accent:#2b62ff;--accent2:#6c8dff;"
                     + "--bar:#2b62ff;--track:#eef1f7}\n"
