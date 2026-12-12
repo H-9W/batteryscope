@@ -153,6 +153,13 @@ public final class HtmlExport {
         // 这份报告里的数据能不能用？有没有断档、有没有估出来的、有没有连续重复的死值。
         quality(sb, samples, today);
 
+        // 1.4：把「电池体检」的结论也写进报告 —— 导出的东西要能自己说明电池状态，
+        // 而不是只有曲线和排行。算不出来就整节不出，不写空表。
+        try {
+            health(sb, HealthReport.run());
+        } catch (Throwable ignored) {
+        }
+
         // 功率曲线（最近 120 条采样的走势，纯内联 SVG，不依赖任何外部资源）
         spark(sb, samples);
 
@@ -419,6 +426,46 @@ public final class HtmlExport {
     private static void kv(StringBuilder sb, String label, String value) {
         sb.append("<div class=\"kv\"><span>").append(esc(label)).append("</span><b>")
                 .append(esc(value)).append("</b></div>\n");
+    }
+
+    /** 1.4 电池体检：总分 + 分项 + 用电与充电 + 建议，口径与体检页完全一致 */
+    private static void health(StringBuilder sb, HealthReport r) {
+        if (r == null) return;
+        sb.append("<section class=\"card\">\n<h2>电池体检</h2>\n");
+        if (r.hasScore()) {
+            sb.append("<p style=\"font-size:34px;font-weight:700;margin:2px 0 0;"
+                    + "font-variant-numeric:tabular-nums\">").append(r.score)
+                    .append(" <span style=\"font-size:13px;font-weight:600;color:var(--txt3)\">分 · ")
+                    .append(esc(r.label)).append("</span></p>\n");
+        } else {
+            sb.append("<p class=\"muted\">可打分的项目还不够，先正常用一两天再看。</p>\n");
+        }
+        sb.append("<p>").append(esc(r.verdict)).append("</p>\n");
+        if (r.note != null && r.note.length() > 0) {
+            sb.append("<p class=\"muted\">").append(esc(r.note.replace("\n", "　"))).append("</p>\n");
+        }
+        for (HealthReport.Factor f : r.factors) {
+            kv(sb, f.name, f.value + " · " + HealthReport.gradeText(f.grade) + " · " + f.score + " 分");
+        }
+        if (r.days > 0) {
+            kv(sb, "近 7 天日均放电", Fmt.mah(r.avgDailyMah) + "（有数据 " + r.days + " 天）");
+            kv(sb, "近 7 天最高一天", Fmt.mah(r.maxDailyMah));
+        }
+        if (r.chargeCount > 0) {
+            kv(sb, "近 30 天充电", r.chargeCount + " 次 · 充到 95% 以上 " + r.fullCount + " 次");
+            if (r.avgChargeMah > 0) kv(sb, "平均每次充入", Fmt.mah(r.avgChargeMah));
+            if (!Double.isNaN(r.hottestTemp)) {
+                kv(sb, "充电峰值温度", String.format(java.util.Locale.US, "%.1f ℃", r.hottestTemp));
+            }
+        }
+        if (r.advice.length() > 0) {
+            sb.append("<p class=\"muted\"><b>建议</b>：").append(esc(r.advice));
+            if (r.advice2.length() > 0) sb.append("<br>").append(esc(r.advice2));
+            sb.append("</p>\n");
+        }
+        sb.append("<p class=\"muted\">评分 = 容量 40 / 循环 20 / 充电温度 20 / 深度放电 20 按权重加权；"
+                + "读不到的项目不计权重，也不补默认分。</p>\n");
+        sb.append("</section>\n");
     }
 
     private static String pct(int part, int all) {

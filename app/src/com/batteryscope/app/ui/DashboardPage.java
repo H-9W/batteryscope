@@ -15,6 +15,7 @@ import com.batteryscope.app.core.LiveStream;
 import com.batteryscope.app.core.Shell;
 import com.batteryscope.app.data.BatteryReader;
 import com.batteryscope.app.data.Estimate;
+import com.batteryscope.app.data.HealthReport;
 import com.batteryscope.app.data.PowerVerify;
 import com.batteryscope.app.data.Repo;
 import com.batteryscope.app.data.Snap;
@@ -34,6 +35,8 @@ public class DashboardPage extends Page {
     private TextView tvPower, tvVolt, tvTemp, tvCur;
     private TextView tvMah, tvPct, tvRate, emptyHint, tvCompare;
     private TextView tvScrn, tvIdle, tvCpu, tvDayEta;
+    /** 1.4 电池体检入口卡的摘要（后台算，算完再填，首屏不等它） */
+    private TextView tvHealthEntry;
     private BarChart mini;
     private LinearLayout rankBox;
     private LinearLayout sourceBox;
@@ -176,6 +179,31 @@ public class DashboardPage extends Page {
             }
         });
         add(today, 0);
+
+        // ---------------- 电池体检（1.4）：从「现在多少瓦」延伸到「这块电池还能怎么用」
+        section("电池体检", "四项打分 ›");
+        GlassCard health = card(26, 16);
+        health.blur(false);
+        LinearLayout hrow = Ui.row(ctx);
+        LinearLayout hcol = Ui.column(ctx);
+        hcol.addView(Ui.tv(ctx, "容量 · 循环 · 充电温度 · 深度放电", 13, Ui.SEMI, C.text));
+        tvHealthEntry = Ui.tv(ctx, "正在读本机电池档案…", 11.5f, Ui.REG, C.text3);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.topMargin = Ui.dp(3);
+        hcol.addView(tvHealthEntry, hlp);
+        hrow.addView(hcol, Ui.lpw(1));
+        hrow.addView(Ui.tv(ctx, "›", 18, Ui.SEMI, C.text3));
+        health.addView(hrow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        health.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                HealthSheet.open(host);
+            }
+        });
+        add(health, 0);
+        loadHealthEntry();
 
         // ---------------- 耗电排行预览
         section("耗电排行", "查看全部 ›");
@@ -1290,8 +1318,32 @@ public class DashboardPage extends Page {
         return Fmt.mah(v);
     }
 
-    private void buildRankPreview() {
-        clear(rankBox);
+    /**
+     * 体检摘要放后台算：要扫 7 天日汇总 + 30 天充电记录，
+     * 放在首页 build 里会拖慢首屏；先显示「正在读…」，算完再填。
+     */
+    private void loadHealthEntry() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                String line;
+                try {
+                    line = HealthReport.run().entryLine();
+                } catch (Throwable t) {
+                    line = "体检数据读取失败，点开可以重试";
+                }
+                final String text = line;
+                host.runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (tvHealthEntry != null) tvHealthEntry.setText(text);
+                    }
+                });
+            }
+        }, "health-entry").start();
+    }
+
+    private void buildRankPreview() {        clear(rankBox);
         List<Repo.AppDrain> list = repo.appDrains(1, 3);
         if (list.isEmpty()) {
             TextView t = Ui.tv(ctx, Shell.active()
