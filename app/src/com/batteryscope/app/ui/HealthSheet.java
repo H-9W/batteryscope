@@ -79,7 +79,7 @@ public final class HealthSheet {
                     public void run() {
                         if (sh.isClosed() || root.getParent() == null) return;
                         root.removeAllViews();
-                        build(host, root, r);
+                        build(host, root, r, sh);
                     }
                 });
             }
@@ -103,7 +103,8 @@ public final class HealthSheet {
         root.addView(card, lp());
     }
 
-    private static void build(MainActivity host, LinearLayout root, HealthReport r) {
+    private static void build(final MainActivity host, final LinearLayout root,
+                              HealthReport r, final Sheet sh) {
         root.addView(hero(host, r), lp());
         if (!r.factors.isEmpty()) {
             section(host, root, "分项明细", r.factors.size() + " 项有数据");
@@ -122,6 +123,27 @@ public final class HealthSheet {
             root.addView(adviceCard(host, r), lp());
         }
         root.addView(howCard(host), lp());
+        root.addView(againButton(host, root, sh), lp());
+    }
+
+    /** 1.4.1：页面开着的时候数据会变（刚充完电、跨了一天），给一个就地重算的按钮 */
+    private static View againButton(final MainActivity host, final LinearLayout root, final Sheet sh) {
+        TextView again = Ui.tv(host, "重新体检", 12.5f, Ui.SEMI, C.accent);
+        again.setGravity(Gravity.CENTER);
+        int v = Ui.dp(12);
+        again.setPadding(v, v, v, v);
+        again.setBackground(Shapes.stroke(C.withAlpha(C.accent, 0.06f), 18,
+                C.withAlpha(C.accent, 0.35f), 1));
+        again.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                if (sh.isClosed() || root.getParent() == null) return;
+                root.removeAllViews();
+                showLoading(host, root);
+                load(host, root, sh);
+            }
+        });
+        return again;
     }
 
     // ---------------------------------------------------------------- 各块
@@ -181,6 +203,14 @@ public final class HealthSheet {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             nlp.topMargin = Ui.dp(6);
             card.addView(note, nlp);
+        }
+        if (r.noteExtra.length() > 0) {
+            TextView ex = Ui.tv(host, r.noteExtra, 10.5f, Ui.REG, C.text3);
+            ex.setLineSpacing(Ui.dpf(4), 1f);
+            LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            elp.topMargin = Ui.dp(5);
+            card.addView(ex, elp);
         }
 
         TextView conf = Ui.tv(host, "容量可信度 " + r.confText()
@@ -401,7 +431,9 @@ public final class HealthSheet {
                         + "每项先按档位给分，再按权重加权平均。"
                         + "读不到的项目直接不计权重，也不补默认分 —— 所以「四项只有两项有数据」时，"
                         + "总分只代表这两项。容量是内核满充容量 ÷ 设计容量，循环次数读 cycle_count，"
-                        + "温度与放电来自本机采样与充电记录，全部留在本机。",
+                        + "温度与放电来自本机采样与充电记录，全部留在本机。"
+                        + "深度放电按当天记录到的最低电量算（1.4.1 起），"
+                        + "不再只看当天最后一帧 —— 白天放空、晚上充满也会被算进去。",
                 11, Ui.REG, C.text3);
         s.setLineSpacing(Ui.dpf(4), 1f);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(

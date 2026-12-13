@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper;
 public class Db extends SQLiteOpenHelper {
 
     private static final String NAME = "batteryscope.db";
-    private static final int VERSION = 6;
+    private static final int VERSION = 7;
     private static Db inst;
 
     public static synchronized Db get(Context c) {
@@ -41,7 +41,8 @@ public class Db extends SQLiteOpenHelper {
      */
     private void createStats(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE IF NOT EXISTS day_stat(day TEXT PRIMARY KEY, mah REAL," +
-                " pct_start REAL, pct_end REAL, samples INTEGER, updated INTEGER)");
+                " pct_start REAL, pct_end REAL, samples INTEGER, updated INTEGER," +
+                " min_pct REAL DEFAULT 0)");
         db.execSQL("CREATE TABLE IF NOT EXISTS hour_stat(day TEXT, hour INTEGER, mah REAL," +
                 " samples INTEGER, PRIMARY KEY(day, hour))");
     }
@@ -66,6 +67,21 @@ public class Db extends SQLiteOpenHelper {
         if (oldVersion < 4) clampPeaks(db);
         if (oldVersion < 5) addChargeDetail(db);
         if (oldVersion < 6) addSampleMeta(db);
+        if (oldVersion < 7) addDayMin(db);
+    }
+
+    /**
+     * 1.4.1：day_stat 补一列「当天最低电量」。
+     *
+     * <p>原来只有 pct_start / pct_end，体检里的「深度放电」只能看当天结束时的电量：
+     * 白天掉到 5%、晚上充满的日子会被算成「没深放」。这一列记的是当天出现过的最低值，
+     * 与收尾电量无关。老数据补 0（未知），读取时退回 pct_end，不会把历史算错成 0 次。</p>
+     */
+    private void addDayMin(SQLiteDatabase db) {
+        try {
+            db.execSQL("ALTER TABLE day_stat ADD COLUMN min_pct REAL DEFAULT 0");
+        } catch (Throwable ignored) {
+        }
     }
 
     /**

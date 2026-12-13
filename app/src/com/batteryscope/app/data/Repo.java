@@ -32,6 +32,8 @@ public class Repo {
         public double mah;
         public double pctStart;
         public double pctEnd;
+        /** 当天出现过的最低电量（1.4.1 起记录；0 表示这天的老数据没记，退回 pctEnd 看） */
+        public double pctMin;
         public double[] hours = new double[24];
         public int samples;
     }
@@ -183,24 +185,35 @@ public class Repo {
         hv.put("samples", hs + 1);
         db.insertWithOnConflict("hour_stat", null, hv, SQLiteDatabase.CONFLICT_REPLACE);
 
-        Cursor d2 = db.rawQuery("SELECT mah,pct_start,pct_end,samples FROM day_stat WHERE day=?",
-                new String[]{day});
-        double dm = 0, ps = -1, pe = 0;
+        // 用 SELECT * 加列名取值：老库还没有 min_pct 列时也不会整条语句报错，
+        // 只是这一项按 0（未记录）处理，日汇总照常累加。
+        Cursor d2 = db.rawQuery("SELECT * FROM day_stat WHERE day=?", new String[]{day});
+        double dm = 0, ps = -1, pe = 0, pmin = 0;
         long ds = 0;
         if (d2.moveToFirst()) {
-            dm = d2.getDouble(0);
-            ps = d2.getDouble(1);
-            pe = d2.getDouble(2);
-            ds = d2.getLong(3);
+            int iMah = d2.getColumnIndex("mah");
+            int iPs = d2.getColumnIndex("pct_start");
+            int iPe = d2.getColumnIndex("pct_end");
+            int iSs = d2.getColumnIndex("samples");
+            int iMin = d2.getColumnIndex("min_pct");
+            dm = iMah >= 0 ? d2.getDouble(iMah) : 0;
+            ps = iPs >= 0 ? d2.getDouble(iPs) : -1;
+            pe = iPe >= 0 ? d2.getDouble(iPe) : 0;
+            ds = iSs >= 0 ? d2.getLong(iSs) : 0;
+            pmin = iMin >= 0 ? d2.getDouble(iMin) : 0;
         }
         d2.close();
         if (ps < 0) ps = prev.levelPct();
+        double curPct = cur.levelPct();
+        // 当天出现过的最低电量：之前没记过就取当前帧，记过就取更小的那个
+        if (curPct > 0) pmin = (pmin > 0 && pmin < curPct) ? pmin : curPct;
         ContentValues dv = new ContentValues();
         dv.put("day", day);
         dv.put("mah", dm + d);
         dv.put("pct_start", ps);
-        dv.put("pct_end", cur.levelPct());
+        dv.put("pct_end", curPct);
         dv.put("samples", ds + 1);
+        dv.put("min_pct", pmin);
         dv.put("updated", cur.ts);
         db.insertWithOnConflict("day_stat", null, dv, SQLiteDatabase.CONFLICT_REPLACE);
     }
@@ -304,14 +317,15 @@ public class Repo {
     /** 从增量统计表读（1.0.3 之后的数据都走这里，O(24) 而不是 O(86400)） */
     private boolean loadDayStat(DayBar b, String day) {
         SQLiteDatabase db = helper.getReadableDatabase();
-        Cursor c = db.rawQuery("SELECT mah,pct_start,pct_end,samples FROM day_stat WHERE day=?",
-                new String[]{day});
+        Cursor c = db.rawQuery("SELECT * FROM day_stat WHERE day=?", new String[]{day});
         boolean ok = false;
         if (c.moveToFirst()) {
-            b.mah = c.getDouble(0);
-            b.pctStart = c.getDouble(1);
-            b.pctEnd = c.getDouble(2);
-            b.samples = c.getInt(3);
+            int iMin = c.getColumnIndex("min_pct");
+            b.mah = c.getDouble(c.getColumnIndex("mah"));
+            b.pctStart = c.getDouble(c.getColumnIndex("pct_start"));
+            b.pctEnd = c.getDouble(c.getColumnIndex("pct_end"));
+            b.samples = c.getInt(c.getColumnIndex("samples"));
+            b.pctMin = iMin >= 0 ? c.getDouble(iMin) : 0;
             ok = true;
         }
         c.close();
@@ -357,6 +371,11 @@ public class Repo {
         if (!list.isEmpty()) {
             b.pctStart = list.get(0).level;
             b.pctEnd = list.get(list.size() - 1).level;
+            double min = 0;
+            for (Snap s : list) {
+                if (s.level > 0 && (min <= 0 || s.level < min)) min = s.level;
+            }
+            b.pctMin = min;
         }
         return b;
     }

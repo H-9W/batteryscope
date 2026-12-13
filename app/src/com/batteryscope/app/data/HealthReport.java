@@ -19,7 +19,8 @@ import java.util.Locale;
  *       来自 sysfs 采样，随 Snap 一起落库）。</li>
  *   <li><b>循环次数</b>：内核 {@code cycle_count}，读不到就是读不到，不估算。</li>
  *   <li><b>充电温度</b>：近 30 天充电会话里记录的峰值电芯温度（{@code charge.temp_max}）。</li>
- *   <li><b>深度放电</b>：近 7 天 {@code day_stat} 里每天的收尾电量，落过 10% 以下算一天。</li>
+ *   <li><b>深度放电</b>：近 7 天 {@code day_stat} 里每天出现过的最低电量（1.4.1 起记录），
+ *       落过 10% 以下算一天；这版之前的老日子没有最低值，只能退回当天的收尾电量。</li>
  * </ul>
  *
  * <p>评分只对「有数据」的项加权平均，读不到的项直接不计入权重 —— 不拿默认值凑满分，
@@ -66,6 +67,8 @@ public final class HealthReport {
     public String verdict = "";
     /** 结论下的补充（几项有数据、最低的是哪项） */
     public String note = "";
+    /** 统计口径类的追加说明（例如深度放电里有几天是老数据），没有就为空串 */
+    public String noteExtra = "";
     /** 主建议 / 次建议（没有就为空串） */
     public String advice = "";
     public String advice2 = "";
@@ -83,8 +86,10 @@ public final class HealthReport {
     // ---------------- 近 7 天用电
     /** 近 7 天里有采样的天数 */
     public int days;
-    /** 收尾电量 ≤10% 的天数 */
+    /** 当天最低电量 ≤10% 的天数（1.4.1：按当天最低值算，不再只看收尾） */
     public int deepDays;
+    /** 上面这些天里有几天是老数据、只能按收尾电量判断 */
+    public int deepOldDays;
     public double avgDailyMah;
     public double maxDailyMah;
     /** 有数据的天里，平均每天掉几个百分点；-1 算不出 */
@@ -245,7 +250,14 @@ public final class HealthReport {
                 pctSum += b.pctStart - b.pctEnd;
                 pctN++;
             }
-            if (b.pctEnd > 0 && b.pctEnd <= 10) r.deepDays++;
+            if (b.pctMin > 0) {
+                // 1.4.1：看当天出现过的最低电量。白天掉到 5%、晚上充满，
+                // 以前按收尾电量会算成「没深放」，这正是体检最该抓到的习惯。
+                if (b.pctMin <= 10) r.deepDays++;
+            } else if (b.pctEnd > 0 && b.pctEnd <= 10) {
+                r.deepDays++;
+                r.deepOldDays++;
+            }
         }
         r.days = n;
         r.avgDailyMah = n > 0 ? sum / n : 0;
@@ -397,10 +409,15 @@ public final class HealthReport {
             g = BAD;
         }
         r.factors.add(new Factor("deep", "深度放电",
-                "近 7 天 " + d + " / " + r.days + " 天落到 10% 以下",
+                "近 7 天 " + d + " / " + r.days + " 天最低电量到过 10% 以下",
                 d == 0 ? "没有把电放空过，这个习惯对电芯友好"
                         : "经常放到很低会加速容量衰减，20%–80% 区间最舒服",
                 sc, 20, g));
+        if (r.deepOldDays > 0 && d > 0) {
+            // 老数据只能按收尾电量看，数字可能偏小，界面上说清楚来源
+            r.noteExtra = "深度放电里有 " + r.deepOldDays
+                    + " 天是 1.4.1 之前的数据，只记了当天收尾电量，可能少算了中途放空的天数。";
+        }
     }
 
     private static String adviceOf(Factor f) {

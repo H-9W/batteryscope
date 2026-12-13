@@ -37,6 +37,9 @@ public class DashboardPage extends Page {
     private TextView tvScrn, tvIdle, tvCpu, tvDayEta;
     /** 1.4 电池体检入口卡的摘要（后台算，算完再填，首屏不等它） */
     private TextView tvHealthEntry;
+    /** 体检摘要上次发起 / 上次真正填上内容的时间，用来去抖和防旧结果覆盖新结果 */
+    private long lastHealthAt;
+    private long lastShownHealthAt;
     private BarChart mini;
     private LinearLayout rankBox;
     private LinearLayout sourceBox;
@@ -1010,6 +1013,9 @@ public class DashboardPage extends Page {
         liveStart();
         refreshLive(true);
         refreshAgg();
+        // 1.4.1：体检摘要在建页时算一次就定住了，充完电回来还是旧分数。
+        // 每次回到首页超过一分钟就重算一次，后台线程算，不卡切换。
+        if (System.currentTimeMillis() - lastHealthAt > 60000L) loadHealthEntry();
     }
 
     @Override
@@ -1323,6 +1329,8 @@ public class DashboardPage extends Page {
      * 放在首页 build 里会拖慢首屏；先显示「正在读…」，算完再填。
      */
     private void loadHealthEntry() {
+        final long askedAt = System.currentTimeMillis();
+        lastHealthAt = askedAt;
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -1336,7 +1344,11 @@ public class DashboardPage extends Page {
                 host.runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
-                        if (tvHealthEntry != null) tvHealthEntry.setText(text);
+                        // 慢的那次别把新的覆盖回去
+                        if (tvHealthEntry != null && askedAt >= lastShownHealthAt) {
+                            lastShownHealthAt = askedAt;
+                            tvHealthEntry.setText(text);
+                        }
                     }
                 });
             }

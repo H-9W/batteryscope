@@ -152,6 +152,23 @@ public final class DataGuide {
         audit.addView(at, alp);
         s.add(audit, 8);
 
+        // ---------------------------------------------------------- 体检评分口径
+        s.section("体检分怎么打", "四项加权 · 缺项不计");
+        GlassCard hc = s.card(26, 16);
+        hc.addView(Ui.tv(host, "只看本机读得到的那几项", 13.5f, Ui.SEMI, C.text));
+        TextView ht = s.text("· 容量健康度 40 分：内核满充容量 ÷ 设计容量，超出 50%–125% 的直接不采信。\n"
+                + "· 循环次数 20 分：直接读 cycle_count，读不到就不算这一项。\n"
+                + "· 充电温度 20 分：近 30 天每次充电的峰值电芯温度，按最热的那次给分。\n"
+                + "· 深度放电 20 分：近 7 天每天的最低电量，落到 10% 以下算一天；"
+                + "1.4.1 起按当天出现过的最低值判断，不再只看当天收尾电量。\n"
+                + "缺项直接不计权重，也不拿默认值补分；可用项少于两项时不给总分，"
+                + "只把已有的项列出来并写清还差什么。", 11.5f, C.text2);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.topMargin = Ui.dp(6);
+        hc.addView(ht, hlp);
+        s.add(hc, 8);
+
         // ---------------------------------------------------------- 数据怎么来 + 真实性
         s.section("数据怎么来的", "只读，不联网");
         GlassCard how = s.card(26, 16);

@@ -64,8 +64,8 @@ public final class Backup {
             root.put("prefs", p);
 
             root.put("day_stat", table(db,
-                    "SELECT day,mah,pct_start,pct_end,samples,updated FROM day_stat ORDER BY day",
-                    new String[]{"day", "mah", "pct_start", "pct_end", "samples", "updated"}));
+                    "SELECT day,mah,pct_start,pct_end,samples,updated,min_pct FROM day_stat ORDER BY day",
+                    new String[]{"day", "mah", "pct_start", "pct_end", "samples", "updated", "min_pct"}));
             root.put("hour_stat", table(db,
                     "SELECT day,hour,mah,samples FROM hour_stat ORDER BY day,hour",
                     new String[]{"day", "hour", "mah", "samples"}));
@@ -174,7 +174,7 @@ public final class Backup {
             db.delete("charge", null, null);
 
             n += insert(db, root.optJSONArray("day_stat"), "day_stat",
-                    new String[]{"day", "mah", "pct_start", "pct_end", "samples", "updated"});
+                    new String[]{"day", "mah", "pct_start", "pct_end", "samples", "updated", "min_pct"});
             n += insert(db, root.optJSONArray("hour_stat"), "hour_stat",
                     new String[]{"day", "hour", "mah", "samples"});
             n += insert(db, root.optJSONArray("drain_daily"), "drain_daily",

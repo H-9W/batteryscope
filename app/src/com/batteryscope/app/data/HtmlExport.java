@@ -444,12 +444,16 @@ public final class HtmlExport {
         if (r.note != null && r.note.length() > 0) {
             sb.append("<p class=\"muted\">").append(esc(r.note.replace("\n", "　"))).append("</p>\n");
         }
+        if (r.noteExtra != null && r.noteExtra.length() > 0) {
+            sb.append("<p class=\"muted\">").append(esc(r.noteExtra)).append("</p>\n");
+        }
         for (HealthReport.Factor f : r.factors) {
             kv(sb, f.name, f.value + " · " + HealthReport.gradeText(f.grade) + " · " + f.score + " 分");
         }
         if (r.days > 0) {
             kv(sb, "近 7 天日均放电", Fmt.mah(r.avgDailyMah) + "（有数据 " + r.days + " 天）");
             kv(sb, "近 7 天最高一天", Fmt.mah(r.maxDailyMah));
+            kv(sb, "近 7 天深放到 10% 以下", r.deepDays + " / " + r.days + " 天（按当天最低电量）");
         }
         if (r.chargeCount > 0) {
             kv(sb, "近 30 天充电", r.chargeCount + " 次 · 充到 95% 以上 " + r.fullCount + " 次");
@@ -464,7 +468,8 @@ public final class HtmlExport {
             sb.append("</p>\n");
         }
         sb.append("<p class=\"muted\">评分 = 容量 40 / 循环 20 / 充电温度 20 / 深度放电 20 按权重加权；"
-                + "读不到的项目不计权重，也不补默认分。</p>\n");
+                + "读不到的项目不计权重，也不补默认分。深度放电按每天记录到的最低电量判断，"
+                + "不是当天最后一帧。</p>\n");
         sb.append("</section>\n");
     }
 
